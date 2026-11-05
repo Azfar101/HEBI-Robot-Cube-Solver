@@ -1,0 +1,364 @@
+#usda 1.0
+(
+    customLayerData = {
+        string creator = "URDF USD Converter v0.3.2"
+    }
+    defaultPrim = "tn__A208506G_YC6"
+    endTimeCode = 1000000
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    startTimeCode = 0
+    upAxis = "Z"
+)
+
+over "tn__A208506G_YC6" (
+    prepend apiSchemas = ["IsaacRobotAPI"]
+)
+{
+    prepend rel isaac:physics:robotJoints = [
+        </tn__A208506G_YC6/Physics/base_joint>,
+        </tn__A208506G_YC6/Physics/J1_base>,
+        </tn__A208506G_YC6/Physics/bracket_1_J2_shoulder>,
+        </tn__A208506G_YC6/Physics/J2_shoulder>,
+        </tn__A208506G_YC6/Physics/link_1_joint>,
+        </tn__A208506G_YC6/Physics/J3_elbow>,
+        </tn__A208506G_YC6/Physics/link_2_joint>,
+        </tn__A208506G_YC6/Physics/J4_wrist1>,
+        </tn__A208506G_YC6/Physics/bracket_2_J5_wrist2>,
+        </tn__A208506G_YC6/Physics/J5_wrist2>,
+        </tn__A208506G_YC6/Physics/bracket_3_J6_wrist3>,
+        </tn__A208506G_YC6/Physics/J6_wrist3>,
+        </tn__A208506G_YC6/Physics/end_effector_1_input_center_hub>,
+        </tn__A208506G_YC6/Physics/end_effector_1_input_l_finger>,
+        </tn__A208506G_YC6/Physics/end_effector_1_input_r_finger>,
+        </tn__A208506G_YC6/Physics/end_effector_1_output_joint>,
+        </tn__A208506G_YC6/Physics/end_effector_1_center_hub_pinion>,
+        </tn__A208506G_YC6/Physics/end_effector_1_center_hub_l_inner_linkage>,
+        </tn__A208506G_YC6/Physics/end_effector_1_center_hub_r_inner_linkage>,
+        </tn__A208506G_YC6/Physics/end_effector_1_l_finger_l_outer_linkage>,
+        </tn__A208506G_YC6/Physics/end_effector_1_l_outer_linkage_l_gripper>,
+        </tn__A208506G_YC6/Physics/end_effector_1_l_gripper_finger_l_gripper_bend>,
+        </tn__A208506G_YC6/Physics/end_effector_1_r_finger_r_outer_linkage>,
+        </tn__A208506G_YC6/Physics/end_effector_1_r_outer_linkage_r_gripper>,
+        </tn__A208506G_YC6/Physics/end_effector_1_r_gripper_finger_r_gripper_bend>,
+    ]
+    prepend rel isaac:physics:robotLinks = [
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_center_hub>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_center_hub/end_effector_1_center_pinion>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_center_hub/end_effector_1_l_inner_linkage>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_center_hub/end_effector_1_r_inner_linkage>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_l_finger>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_l_finger/end_effector_1_l_outer_linkage>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_l_finger/end_effector_1_l_outer_linkage/end_effector_1_l_gripper>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_l_finger/end_effector_1_l_outer_linkage/end_effector_1_l_gripper/end_effector_1_l_gripper_bend>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_r_finger>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_r_finger/end_effector_1_r_outer_linkage>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_r_finger/end_effector_1_r_outer_linkage/end_effector_1_r_gripper>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_r_finger/end_effector_1_r_outer_linkage/end_effector_1_r_gripper/end_effector_1_r_gripper_bend>,
+        </tn__A208506G_YC6/Geometry/base_link/J1_base_body/bracket_1/J2_shoulder_body/link_1/J3_elbow_body/link_2/J4_wrist1_body/bracket_2/J5_wrist2_body/bracket_3/J6_wrist3_body/end_effector_1/end_effector_1_output>,
+    ]
+    token isaac:robotType = "Manipulator"
+
+    over "Geometry"
+    {
+        over "base_link"
+        {
+            over "J1_base_body" (
+                prepend apiSchemas = ["IsaacLinkAPI"]
+            )
+            {
+                over "bracket_1" (
+                    prepend apiSchemas = ["IsaacLinkAPI"]
+                )
+                {
+                    over "J2_shoulder_body" (
+                        prepend apiSchemas = ["IsaacLinkAPI"]
+                    )
+                    {
+                        over "link_1" (
+                            prepend apiSchemas = ["IsaacLinkAPI"]
+                        )
+                        {
+                            over "J3_elbow_body" (
+                                prepend apiSchemas = ["IsaacLinkAPI"]
+                            )
+                            {
+                                over "link_2" (
+                                    prepend apiSchemas = ["IsaacLinkAPI"]
+                                )
+                                {
+                                    over "J4_wrist1_body" (
+                                        prepend apiSchemas = ["IsaacLinkAPI"]
+                                    )
+                                    {
+                                        over "bracket_2" (
+                                            prepend apiSchemas = ["IsaacLinkAPI"]
+                                        )
+                                        {
+                                            over "J5_wrist2_body" (
+                                                prepend apiSchemas = ["IsaacLinkAPI"]
+                                            )
+                                            {
+                                                over "bracket_3" (
+                                                    prepend apiSchemas = ["IsaacLinkAPI"]
+                                                )
+                                                {
+                                                    over "J6_wrist3_body" (
+                                                        prepend apiSchemas = ["IsaacLinkAPI"]
+                                                    )
+                                                    {
+                                                        over "end_effector_1" (
+                                                            prepend apiSchemas = ["IsaacLinkAPI"]
+                                                        )
+                                                        {
+                                                            over "end_effector_1_center_hub" (
+                                                                prepend apiSchemas = ["IsaacLinkAPI"]
+                                                            )
+                                                            {
+                                                                over "end_effector_1_center_pinion" (
+                                                                    prepend apiSchemas = ["IsaacLinkAPI"]
+                                                                )
+                                                                {
+                                                                }
+
+                                                                over "end_effector_1_l_inner_linkage" (
+                                                                    prepend apiSchemas = ["IsaacLinkAPI"]
+                                                                )
+                                                                {
+                                                                }
+
+                                                                over "end_effector_1_r_inner_linkage" (
+                                                                    prepend apiSchemas = ["IsaacLinkAPI"]
+                                                                )
+                                                                {
+                                                                }
+                                                            }
+
+                                                            over "end_effector_1_l_finger" (
+                                                                prepend apiSchemas = ["IsaacLinkAPI"]
+                                                            )
+                                                            {
+                                                                over "end_effector_1_l_outer_linkage" (
+                                                                    prepend apiSchemas = ["IsaacLinkAPI"]
+                                                                )
+                                                                {
+                                                                    over "end_effector_1_l_gripper" (
+                                                                        prepend apiSchemas = ["IsaacLinkAPI"]
+                                                                    )
+                                                                    {
+                                                                        over "end_effector_1_l_gripper_bend" (
+                                                                            prepend apiSchemas = ["IsaacLinkAPI"]
+                                                                        )
+                                                                        {
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            over "end_effector_1_r_finger" (
+                                                                prepend apiSchemas = ["IsaacLinkAPI"]
+                                                            )
+                                                            {
+                                                                over "end_effector_1_r_outer_linkage" (
+                                                                    prepend apiSchemas = ["IsaacLinkAPI"]
+                                                                )
+                                                                {
+                                                                    over "end_effector_1_r_gripper" (
+                                                                        prepend apiSchemas = ["IsaacLinkAPI"]
+                                                                    )
+                                                                    {
+                                                                        over "end_effector_1_r_gripper_bend" (
+                                                                            prepend apiSchemas = ["IsaacLinkAPI"]
+                                                                        )
+                                                                        {
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            over "end_effector_1_output" (
+                                                                prepend apiSchemas = ["IsaacLinkAPI"]
+                                                            )
+                                                            {
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    over "Physics"
+    {
+        over "base_joint" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "J1_base" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "bracket_1_J2_shoulder" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "J2_shoulder" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "link_1_joint" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "J3_elbow" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "link_2_joint" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "J4_wrist1" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "bracket_2_J5_wrist2" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "J5_wrist2" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "bracket_3_J6_wrist3" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "J6_wrist3" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_input_center_hub" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_center_hub_pinion" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_l_gripper_finger_l_gripper_bend" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_input_l_finger" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_l_finger_l_outer_linkage" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_l_outer_linkage_l_gripper" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_r_gripper_finger_r_gripper_bend" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_input_r_finger" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_r_finger_r_outer_linkage" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_r_outer_linkage_r_gripper" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_center_hub_l_inner_linkage" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_center_hub_r_inner_linkage" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+
+        over "end_effector_1_output_joint" (
+            prepend apiSchemas = ["IsaacJointAPI"]
+        )
+        {
+        }
+    }
+}
+

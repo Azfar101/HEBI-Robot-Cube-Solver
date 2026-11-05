@@ -1,0 +1,47 @@
+# HEBI Robot Config file (5-DoF X-Series Arm with Gripper, without J5)
+# See https://github.com/HebiRobotics/robot-config/blob/main/README.adoc
+
+# X-Series 5-DoF Arm with Gripper (J1_base, J2_shoulder, J3_elbow, J4_wrist1, J6_wrist3)
+version: 1.1
+families: ["Arm"]
+names: ["J1_base", "J2_shoulder", "J3_elbow", "J4_wrist1", "J6_wrist3"]
+hrdf: "hrdf/A-2085-05G.hrdf"
+
+gains:
+  default: "gains/A-2085-05.xml"
+  gripper: "gains/A-2080-01.xml"
+
+feedback_frequency: 100 # [Hz]
+command_lifetime: 0.25 # [s]
+
+user_data:
+  # IK Seed positions for inverse kinematics
+  ik_seed_pos: [0.01, 1.0, 2.5, 0.0, 0.0]
+
+  # Home Position
+  home_position: [0.0, 1.1, 1.35, 0.0, 0.0]
+
+  # Gripper specific settings
+  has_gripper: true
+  gripper_open_effort: 1
+  gripper_close_effort: -5
+
+plugins:
+  - type: GravityCompensationEffort
+    name: gravComp
+    enabled: true
+    ramp_time: 5
+
+  - type: DynamicsCompensationEffort
+    name: dynamicsComp
+    enabled: true
+    ramp_time: 5
+
+  # Kits with a gas spring need to add a shoulder compensation torque.
+  # It should be around -7 Nm for most kits, but it may need to be tuned
+  # for your specific setup.
+  - name: 'gasSpringCompensation'
+    type: EffortOffset
+    enabled: false
+    ramp_time: 5
+    offset: [0, -7, 0, 0, 0]

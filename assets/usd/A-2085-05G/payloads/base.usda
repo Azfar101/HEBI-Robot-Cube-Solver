@@ -1,0 +1,976 @@
+#usda 1.0
+(
+    customLayerData = {
+        string creator = "URDF USD Converter v0.3.2"
+    }
+    defaultPrim = "tn__A208505G_YC6"
+    doc = """Generated from Composed Stage of root layer D:\\HEBI Rubick Solver\\assets\\usd\\A-2085-05G\\.asset-transformer-5qr5e97l\\payloads\\base.usd
+"""
+    endTimeCode = 1000000
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    startTimeCode = 0
+    subLayers = [
+        @./robot.usda@
+    ]
+    upAxis = "Z"
+)
+
+def Xform "tn__A208505G_YC6" (
+    prepend apiSchemas = ["GeomModelAPI"]
+    assetInfo = {
+        string name = "A-2085-05G"
+    }
+    displayName = "A-2085-05G"
+    kind = "component"
+    uiHints = {
+        string displayName = "A-2085-05G"
+    }
+)
+{
+    float3[] extentsHint = [(-0.07313968, -0.16514955, -0.053900007), (0.6865, 0.036500003, 0.1365), (3.4028235e38, 3.4028235e38, 3.4028235e38), (-3.4028235e38, -3.4028235e38, -3.4028235e38), (3.4028235e38, 3.4028235e38, 3.4028235e38), (-3.4028235e38, -3.4028235e38, -3.4028235e38), (-0.07313968, -0.16514955, -0.053900007), (0.6865, 0.036500003, 0.1365)]
+
+    def Scope "Materials"
+    {
+    }
+
+    def Scope "Geometry"
+    {
+        def Xform "base_link"
+        {
+            def Xform "J1_base_body"
+            {
+                quatf xformOp:orient = (1, 0, 0, 0)
+                float3 xformOp:scale = (1, 1, 1)
+                double3 xformOp:translate = (0, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                def Xform "X8" (
+                    instanceable = true
+                    prepend references = @./instances.usda@</Instances/X8>
+                )
+                {
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                    double3 xformOp:translate = (0, 0, 0)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                }
+
+                def Xform "bracket_1"
+                {
+                    quatf xformOp:orient = (1, 0, 0, 0)
+                    float3 xformOp:scale = (1, 1, 1)
+                    double3 xformOp:translate = (0, 0, 0.045)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                    def Xform "J2_shoulder_body"
+                    {
+                        quatf xformOp:orient = (0.70710677, 0.70710677, 0, 0)
+                        float3 xformOp:scale = (1, 1, 1)
+                        double3 xformOp:translate = (0, -0.0375, 0.055)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                        def Xform "X8" (
+                            instanceable = true
+                            prepend references = @./instances.usda@</Instances/X8>
+                        )
+                        {
+                            quatd xformOp:orient = (1, 0, 0, 0)
+                            double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                            double3 xformOp:translate = (0, 0, 0)
+                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                        }
+
+                        def Xform "link_1"
+                        {
+                            quatf xformOp:orient = (1, 0, 0, 0)
+                            float3 xformOp:scale = (1, 1, 1)
+                            double3 xformOp:translate = (0, 0, 0.045)
+                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                            def Cylinder "cylinder" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                uniform token axis = "Z"
+                                float3[] extent = [(-0.016, -0.016, -0.1498), (0.016, 0.016, 0.1498)]
+                                double height = 0.29960000000000003
+                                rel material:binding = </tn__A208505G_YC6/Materials/black>
+                                double radius = 0.016
+                                quatf xformOp:orient = (0.70712316, 0, 0.7070904, 0)
+                                float3 xformOp:scale = (1, 1, 1)
+                                double3 xformOp:translate = (0.1625, 0, 0.02)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                            }
+
+                            def Xform "J3_elbow_body"
+                            {
+                                quatf xformOp:orient = (6.123234e-17, 1, 0, 0)
+                                float3 xformOp:scale = (1, 1, 1)
+                                double3 xformOp:translate = (0.325, -2.4492935982947064e-18, 0)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                def Xform "X8" (
+                                    instanceable = true
+                                    prepend references = @./instances.usda@</Instances/X8>
+                                )
+                                {
+                                    quatd xformOp:orient = (1, 0, 0, 0)
+                                    double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                    double3 xformOp:translate = (0, 0, 0)
+                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                }
+
+                                def Xform "link_2"
+                                {
+                                    quatf xformOp:orient = (1, 0, 0, 0)
+                                    float3 xformOp:scale = (1, 1, 1)
+                                    double3 xformOp:translate = (0, 0, 0.045)
+                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                    def Cylinder "cylinder" (
+                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                    )
+                                    {
+                                        uniform token axis = "Z"
+                                        float3[] extent = [(-0.016, -0.016, -0.1498), (0.016, 0.016, 0.1498)]
+                                        double height = 0.29960000000000003
+                                        rel material:binding = </tn__A208505G_YC6/Materials/black>
+                                        double radius = 0.016
+                                        quatf xformOp:orient = (0.70712316, 0, 0.7070904, 0)
+                                        float3 xformOp:scale = (1, 1, 1)
+                                        double3 xformOp:translate = (0.1625, 0, 0.02)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                    }
+
+                                    def Xform "J4_wrist1_body"
+                                    {
+                                        quatf xformOp:orient = (6.123234e-17, 1, 0, 0)
+                                        float3 xformOp:scale = (1, 1, 1)
+                                        double3 xformOp:translate = (0.325, -2.4492935982947064e-18, 0)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                        def Xform "X5" (
+                                            instanceable = true
+                                            prepend references = @./instances.usda@</Instances/X5>
+                                        )
+                                        {
+                                            quatd xformOp:orient = (1, 0, 0, 0)
+                                            double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                            double3 xformOp:translate = (0, 0, 0)
+                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                        }
+
+                                        def Xform "bracket_2"
+                                        {
+                                            quatf xformOp:orient = (1, 0, 0, 0)
+                                            float3 xformOp:scale = (1, 1, 1)
+                                            double3 xformOp:translate = (0, 0, 0.031)
+                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                            def Xform "tn__PM213201R_nD7" (
+                                                displayName = "PM-2132-01R"
+                                                instanceable = true
+                                                prepend references = @./instances.usda@</Instances/tn__PM213201R_nD7>
+                                                uiHints = {
+                                                    string displayName = "PM-2132-01R"
+                                                }
+                                            )
+                                            {
+                                                quatd xformOp:orient = (0.5, 0.5, -0.5, -0.5)
+                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                double3 xformOp:translate = (0, 0, 0)
+                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                            }
+
+                                            def Xform "J6_wrist3_body"
+                                            {
+                                                quatf xformOp:orient = (0.70710677, 0.70710677, 0, 0)
+                                                float3 xformOp:scale = (1, 1, 1)
+                                                double3 xformOp:translate = (0, -0.043, 0.04)
+                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                def Xform "X5" (
+                                                    instanceable = true
+                                                    prepend references = @./instances.usda@</Instances/X5>
+                                                )
+                                                {
+                                                    quatd xformOp:orient = (1, 0, 0, 0)
+                                                    double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                    double3 xformOp:translate = (0, 0, 0)
+                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                }
+
+                                                def Xform "end_effector_1"
+                                                {
+                                                    quatf xformOp:orient = (1, 0, 0, 0)
+                                                    float3 xformOp:scale = (1, 1, 1)
+                                                    double3 xformOp:translate = (0, 0, 0.031)
+                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                    def Cylinder "cylinder" (
+                                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                                    )
+                                                    {
+                                                        uniform token axis = "Z"
+                                                        float3[] extent = [(-0.0225, -0.0225, -0.00375), (0.0225, 0.0225, 0.00375)]
+                                                        double height = 0.0075
+                                                        rel material:binding = </tn__A208505G_YC6/Materials/black>
+                                                        double radius = 0.0225
+                                                        quatf xformOp:orient = (1, 0, 0, 0)
+                                                        float3 xformOp:scale = (1, 1, 1)
+                                                        double3 xformOp:translate = (0, 0, 0.00375)
+                                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                    }
+
+                                                    def Xform "end_effector_1_center_hub"
+                                                    {
+                                                        quatf xformOp:orient = (1, 0, 0, 0)
+                                                        float3 xformOp:scale = (1, 1, 1)
+                                                        double3 xformOp:translate = (0, 0, 0.0045)
+                                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                        def Xform "tn__PM235702_ZC7" (
+                                                            displayName = "PM-2357-02"
+                                                            instanceable = true
+                                                            prepend references = @./instances.usda@</Instances/tn__PM235702_ZC7>
+                                                            uiHints = {
+                                                                string displayName = "PM-2357-02"
+                                                            }
+                                                        )
+                                                        {
+                                                            quatd xformOp:orient = (0.7071067691, 0.7071067691, 0, 0)
+                                                            double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                            double3 xformOp:translate = (-0.0225, 0.0225, 0)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                        }
+
+                                                        def Xform "end_effector_1_center_pinion"
+                                                        {
+                                                            quatf xformOp:orient = (1, 0, 0, 0)
+                                                            float3 xformOp:scale = (1, 1, 1)
+                                                            double3 xformOp:translate = (0, 0, 0)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                            def Xform "tn__PM229101_ZC7" (
+                                                                displayName = "PM-2291-01"
+                                                                instanceable = true
+                                                                prepend references = @./instances.usda@</Instances/tn__PM229101_ZC7>
+                                                                uiHints = {
+                                                                    string displayName = "PM-2291-01"
+                                                                }
+                                                            )
+                                                            {
+                                                                quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                double3 xformOp:translate = (-0.0145, -0.008, 0.0038)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                            }
+
+                                                            def Xform "tn__PM229101_1_WF7" (
+                                                                displayName = "PM-2291-01"
+                                                                instanceable = true
+                                                                prepend references = @./instances.usda@</Instances/tn__PM229101_ZC7_1>
+                                                                uiHints = {
+                                                                    string displayName = "PM-2291-01"
+                                                                }
+                                                            )
+                                                            {
+                                                                quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                double3 xformOp:translate = (-0.0145, -0.008, 0.0038)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                            }
+                                                        }
+
+                                                        def Xform "end_effector_1_l_inner_linkage"
+                                                        {
+                                                            quatf xformOp:orient = (0.8443279, -0.5358268, 0, 0)
+                                                            float3 xformOp:scale = (1, 1, 1)
+                                                            double3 xformOp:translate = (0, 0.005, 0.023)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                            def Xform "tn__PM235902_ZC7" (
+                                                                displayName = "PM-2359-02"
+                                                                instanceable = true
+                                                                prepend references = @./instances.usda@</Instances/tn__PM235902_ZC7>
+                                                                uiHints = {
+                                                                    string displayName = "PM-2359-02"
+                                                                }
+                                                            )
+                                                            {
+                                                                quatd xformOp:orient = (1, 0, 0, 0)
+                                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                double3 xformOp:translate = (-0.0115, -0.004, -0.004)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                            }
+
+                                                            def Xform "tn__PM235902_1_WF7" (
+                                                                displayName = "PM-2359-02"
+                                                                instanceable = true
+                                                                prepend references = @./instances.usda@</Instances/tn__PM235902_ZC7_1>
+                                                                uiHints = {
+                                                                    string displayName = "PM-2359-02"
+                                                                }
+                                                            )
+                                                            {
+                                                                quatd xformOp:orient = (1, 0, 0, 0)
+                                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                double3 xformOp:translate = (-0.0115, -0.004, -0.004)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                            }
+                                                        }
+
+                                                        def Xform "end_effector_1_r_inner_linkage"
+                                                        {
+                                                            quatf xformOp:orient = (6.123234e-17, -3.2809927e-17, -0.5358268, 0.8443279)
+                                                            float3 xformOp:scale = (1, 1, 1)
+                                                            double3 xformOp:translate = (0, -0.005, 0.023)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                            def Xform "tn__PM235902_ZC7" (
+                                                                displayName = "PM-2359-02"
+                                                                instanceable = true
+                                                                prepend references = @./instances.usda@</Instances/tn__PM235902_ZC7>
+                                                                uiHints = {
+                                                                    string displayName = "PM-2359-02"
+                                                                }
+                                                            )
+                                                            {
+                                                                quatd xformOp:orient = (1, 0, 0, 0)
+                                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                double3 xformOp:translate = (-0.0115, -0.004, -0.004)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                            }
+
+                                                            def Xform "tn__PM235902_1_WF7" (
+                                                                displayName = "PM-2359-02"
+                                                                instanceable = true
+                                                                prepend references = @./instances.usda@</Instances/tn__PM235902_ZC7_1>
+                                                                uiHints = {
+                                                                    string displayName = "PM-2359-02"
+                                                                }
+                                                            )
+                                                            {
+                                                                quatd xformOp:orient = (1, 0, 0, 0)
+                                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                double3 xformOp:translate = (-0.0115, -0.004, -0.004)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                            }
+                                                        }
+
+                                                        def Xform "tn__PM235702_1_WF7" (
+                                                            displayName = "PM-2357-02"
+                                                            instanceable = true
+                                                            prepend references = @./instances.usda@</Instances/tn__PM235702_ZC7_1>
+                                                            uiHints = {
+                                                                string displayName = "PM-2357-02"
+                                                            }
+                                                        )
+                                                        {
+                                                            quatd xformOp:orient = (0.7071067691, 0.7071067691, 0, 0)
+                                                            double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                            double3 xformOp:translate = (-0.0225, 0.0225, 0)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                        }
+                                                    }
+
+                                                    def Xform "end_effector_1_l_finger"
+                                                    {
+                                                        quatf xformOp:orient = (1, 0, 0, 0)
+                                                        float3 xformOp:scale = (1, 1, 1)
+                                                        double3 xformOp:translate = (0, 0.01265, 0.0115)
+                                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                        def Xform "tn__PM222101_ZC7" (
+                                                            displayName = "PM-2221-01"
+                                                            instanceable = true
+                                                            prepend references = @./instances.usda@</Instances/tn__PM222101_ZC7>
+                                                            uiHints = {
+                                                                string displayName = "PM-2221-01"
+                                                            }
+                                                        )
+                                                        {
+                                                            quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                                                            double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                            double3 xformOp:translate = (-0.006, -0.0055, -0.0045)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                        }
+
+                                                        def Xform "end_effector_1_l_outer_linkage"
+                                                        {
+                                                            quatf xformOp:orient = (1, 0, 0, 0)
+                                                            float3 xformOp:scale = (1, 1, 1)
+                                                            double3 xformOp:translate = (0, 0.015, 0)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                            def Xform "tn__PM235802_ZC7" (
+                                                                displayName = "PM-2358-02"
+                                                                instanceable = true
+                                                                prepend references = @./instances.usda@</Instances/tn__PM235802_ZC7>
+                                                                uiHints = {
+                                                                    string displayName = "PM-2358-02"
+                                                                }
+                                                            )
+                                                            {
+                                                                quatd xformOp:orient = (0.7071067691, 0.7071067691, 0, 0)
+                                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                double3 xformOp:translate = (-0.0115, 0.029, -0.004)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                            }
+
+                                                            def Xform "end_effector_1_l_gripper"
+                                                            {
+                                                                quatf xformOp:orient = (1, 0, 0, 0)
+                                                                float3 xformOp:scale = (1, 1, 1)
+                                                                double3 xformOp:translate = (0, 0.025, 0.018)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                                def Xform "tn__PM236002_ZC7" (
+                                                                    displayName = "PM-2360-02"
+                                                                    instanceable = true
+                                                                    prepend references = @./instances.usda@</Instances/tn__PM236002_ZC7>
+                                                                    uiHints = {
+                                                                        string displayName = "PM-2360-02"
+                                                                    }
+                                                                )
+                                                                {
+                                                                    quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                                                                    double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                    double3 xformOp:translate = (-0.006, -0.0115, -0.0036)
+                                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                                }
+
+                                                                def Xform "end_effector_1_l_gripper_bend"
+                                                                {
+                                                                    quatf xformOp:orient = (1, 0, 0, 0)
+                                                                    float3 xformOp:scale = (1, 1, 1)
+                                                                    double3 xformOp:translate = (0, -0.0075, 0.0165)
+                                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                                    def Cylinder "cylinder" (
+                                                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                                                    )
+                                                                    {
+                                                                        uniform token axis = "Z"
+                                                                        float3[] extent = [(-0.002, -0.002, -0.01), (0.002, 0.002, 0.01)]
+                                                                        double height = 0.02
+                                                                        rel material:binding = </tn__A208505G_YC6/Materials/silver>
+                                                                        double radius = 0.002
+                                                                        quatf xformOp:orient = (0.70710677, 0, 0.70710677, 0)
+                                                                        float3 xformOp:scale = (1, 1, 1)
+                                                                        double3 xformOp:translate = (0, 0, 0)
+                                                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                                    }
+
+                                                                    def Cylinder "cylinder_1" (
+                                                                        prepend apiSchemas = ["PhysicsCollisionAPI"]
+                                                                        displayName = "cylinder"
+                                                                        uiHints = {
+                                                                            string displayName = "cylinder"
+                                                                        }
+                                                                    )
+                                                                    {
+                                                                        uniform token axis = "Z"
+                                                                        float3[] extent = [(-0.002, -0.002, -0.01), (0.002, 0.002, 0.01)]
+                                                                        double height = 0.02
+                                                                        uniform token purpose = "guide"
+                                                                        double radius = 0.002
+                                                                        quatf xformOp:orient = (0.70710677, 0, 0.70710677, 0)
+                                                                        float3 xformOp:scale = (1, 1, 1)
+                                                                        double3 xformOp:translate = (0, 0, 0)
+                                                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                                    }
+                                                                }
+
+                                                                def Xform "tn__PM236002_1_WF7" (
+                                                                    displayName = "PM-2360-02"
+                                                                    instanceable = true
+                                                                    prepend references = @./instances.usda@</Instances/tn__PM236002_ZC7_1>
+                                                                    uiHints = {
+                                                                        string displayName = "PM-2360-02"
+                                                                    }
+                                                                )
+                                                                {
+                                                                    quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                                                                    double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                    double3 xformOp:translate = (-0.006, -0.0115, -0.0036)
+                                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                                }
+                                                            }
+
+                                                            def Xform "tn__PM235802_1_WF7" (
+                                                                displayName = "PM-2358-02"
+                                                                instanceable = true
+                                                                prepend references = @./instances.usda@</Instances/tn__PM235802_ZC7_1>
+                                                                uiHints = {
+                                                                    string displayName = "PM-2358-02"
+                                                                }
+                                                            )
+                                                            {
+                                                                quatd xformOp:orient = (0.7071067691, 0.7071067691, 0, 0)
+                                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                double3 xformOp:translate = (-0.0115, 0.029, -0.004)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                            }
+                                                        }
+
+                                                        def Xform "tn__PM222101_1_WF7" (
+                                                            displayName = "PM-2221-01"
+                                                            instanceable = true
+                                                            prepend references = @./instances.usda@</Instances/tn__PM222101_ZC7_1>
+                                                            uiHints = {
+                                                                string displayName = "PM-2221-01"
+                                                            }
+                                                        )
+                                                        {
+                                                            quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                                                            double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                            double3 xformOp:translate = (-0.006, -0.0055, -0.0045)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                        }
+                                                    }
+
+                                                    def Xform "end_effector_1_r_finger"
+                                                    {
+                                                        quatf xformOp:orient = (6.123234e-17, 0, 0, 1)
+                                                        float3 xformOp:scale = (1, 1, 1)
+                                                        double3 xformOp:translate = (0, -0.01265, 0.0115)
+                                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                        def Xform "tn__PM222101_ZC7" (
+                                                            displayName = "PM-2221-01"
+                                                            instanceable = true
+                                                            prepend references = @./instances.usda@</Instances/tn__PM222101_ZC7>
+                                                            uiHints = {
+                                                                string displayName = "PM-2221-01"
+                                                            }
+                                                        )
+                                                        {
+                                                            quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                                                            double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                            double3 xformOp:translate = (-0.006, -0.0055, -0.0045)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                        }
+
+                                                        def Xform "end_effector_1_r_outer_linkage"
+                                                        {
+                                                            quatf xformOp:orient = (1, 0, 0, 0)
+                                                            float3 xformOp:scale = (1, 1, 1)
+                                                            double3 xformOp:translate = (0, 0.015, 0)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                            def Xform "tn__PM235802_ZC7" (
+                                                                displayName = "PM-2358-02"
+                                                                instanceable = true
+                                                                prepend references = @./instances.usda@</Instances/tn__PM235802_ZC7>
+                                                                uiHints = {
+                                                                    string displayName = "PM-2358-02"
+                                                                }
+                                                            )
+                                                            {
+                                                                quatd xformOp:orient = (0.7071067691, 0.7071067691, 0, 0)
+                                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                double3 xformOp:translate = (-0.0115, 0.029, -0.004)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                            }
+
+                                                            def Xform "end_effector_1_r_gripper"
+                                                            {
+                                                                quatf xformOp:orient = (1, 0, 0, 0)
+                                                                float3 xformOp:scale = (1, 1, 1)
+                                                                double3 xformOp:translate = (0, 0.025, 0.018)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                                def Xform "tn__PM236002_ZC7" (
+                                                                    displayName = "PM-2360-02"
+                                                                    instanceable = true
+                                                                    prepend references = @./instances.usda@</Instances/tn__PM236002_ZC7>
+                                                                    uiHints = {
+                                                                        string displayName = "PM-2360-02"
+                                                                    }
+                                                                )
+                                                                {
+                                                                    quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                                                                    double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                    double3 xformOp:translate = (-0.006, -0.0115, -0.0036)
+                                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                                }
+
+                                                                def Xform "end_effector_1_r_gripper_bend"
+                                                                {
+                                                                    quatf xformOp:orient = (1, 0, 0, 0)
+                                                                    float3 xformOp:scale = (1, 1, 1)
+                                                                    double3 xformOp:translate = (0, -0.0075, 0.0165)
+                                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+                                                                    def Cylinder "cylinder" (
+                                                                        prepend apiSchemas = ["MaterialBindingAPI"]
+                                                                    )
+                                                                    {
+                                                                        uniform token axis = "Z"
+                                                                        float3[] extent = [(-0.002, -0.002, -0.01), (0.002, 0.002, 0.01)]
+                                                                        double height = 0.02
+                                                                        rel material:binding = </tn__A208505G_YC6/Materials/silver>
+                                                                        double radius = 0.002
+                                                                        quatf xformOp:orient = (0.70710677, 0, 0.70710677, 0)
+                                                                        float3 xformOp:scale = (1, 1, 1)
+                                                                        double3 xformOp:translate = (0, 0, 0)
+                                                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                                    }
+
+                                                                    def Cylinder "cylinder_1" (
+                                                                        prepend apiSchemas = ["PhysicsCollisionAPI"]
+                                                                        displayName = "cylinder"
+                                                                        uiHints = {
+                                                                            string displayName = "cylinder"
+                                                                        }
+                                                                    )
+                                                                    {
+                                                                        uniform token axis = "Z"
+                                                                        float3[] extent = [(-0.002, -0.002, -0.01), (0.002, 0.002, 0.01)]
+                                                                        double height = 0.02
+                                                                        uniform token purpose = "guide"
+                                                                        double radius = 0.002
+                                                                        quatf xformOp:orient = (0.70710677, 0, 0.70710677, 0)
+                                                                        float3 xformOp:scale = (1, 1, 1)
+                                                                        double3 xformOp:translate = (0, 0, 0)
+                                                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                                    }
+                                                                }
+
+                                                                def Xform "tn__PM236002_1_WF7" (
+                                                                    displayName = "PM-2360-02"
+                                                                    instanceable = true
+                                                                    prepend references = @./instances.usda@</Instances/tn__PM236002_ZC7_1>
+                                                                    uiHints = {
+                                                                        string displayName = "PM-2360-02"
+                                                                    }
+                                                                )
+                                                                {
+                                                                    quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                                                                    double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                    double3 xformOp:translate = (-0.006, -0.0115, -0.0036)
+                                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                                }
+                                                            }
+
+                                                            def Xform "tn__PM235802_1_WF7" (
+                                                                displayName = "PM-2358-02"
+                                                                instanceable = true
+                                                                prepend references = @./instances.usda@</Instances/tn__PM235802_ZC7_1>
+                                                                uiHints = {
+                                                                    string displayName = "PM-2358-02"
+                                                                }
+                                                            )
+                                                            {
+                                                                quatd xformOp:orient = (0.7071067691, 0.7071067691, 0, 0)
+                                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                                double3 xformOp:translate = (-0.0115, 0.029, -0.004)
+                                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                            }
+                                                        }
+
+                                                        def Xform "tn__PM222101_1_WF7" (
+                                                            displayName = "PM-2221-01"
+                                                            instanceable = true
+                                                            prepend references = @./instances.usda@</Instances/tn__PM222101_ZC7_1>
+                                                            uiHints = {
+                                                                string displayName = "PM-2221-01"
+                                                            }
+                                                        )
+                                                        {
+                                                            quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                                                            double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                            double3 xformOp:translate = (-0.006, -0.0055, -0.0045)
+                                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                        }
+                                                    }
+
+                                                    def Cylinder "cylinder_1" (
+                                                        prepend apiSchemas = ["PhysicsCollisionAPI"]
+                                                        displayName = "cylinder"
+                                                        uiHints = {
+                                                            string displayName = "cylinder"
+                                                        }
+                                                    )
+                                                    {
+                                                        uniform token axis = "Z"
+                                                        float3[] extent = [(-0.0225, -0.0225, -0.00375), (0.0225, 0.0225, 0.00375)]
+                                                        double height = 0.0075
+                                                        uniform token purpose = "guide"
+                                                        double radius = 0.0225
+                                                        quatf xformOp:orient = (1, 0, 0, 0)
+                                                        float3 xformOp:scale = (1, 1, 1)
+                                                        double3 xformOp:translate = (0, 0, 0.00375)
+                                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                    }
+
+                                                    def Xform "end_effector_1_output"
+                                                    {
+                                                        quatf xformOp:orient = (1, 0, 0, 0)
+                                                        float3 xformOp:scale = (1, 1, 1)
+                                                        double3 xformOp:translate = (0, 0, 0.05)
+                                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                    }
+                                                }
+
+                                                def Xform "X5_1" (
+                                                    displayName = "X5"
+                                                    instanceable = true
+                                                    prepend references = @./instances.usda@</Instances/X5_1>
+                                                    uiHints = {
+                                                        string displayName = "X5"
+                                                    }
+                                                )
+                                                {
+                                                    quatd xformOp:orient = (1, 0, 0, 0)
+                                                    double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                    double3 xformOp:translate = (0, 0, 0)
+                                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                                }
+                                            }
+
+                                            def Xform "tn__PM213201R_1_kG7" (
+                                                displayName = "PM-2132-01R"
+                                                instanceable = true
+                                                prepend references = @./instances.usda@</Instances/tn__PM213201R_nD7_1>
+                                                uiHints = {
+                                                    string displayName = "PM-2132-01R"
+                                                }
+                                            )
+                                            {
+                                                quatd xformOp:orient = (0.5, 0.5, -0.5, -0.5)
+                                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                                double3 xformOp:translate = (0, 0, 0)
+                                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                            }
+                                        }
+
+                                        def Xform "X5_1" (
+                                            displayName = "X5"
+                                            instanceable = true
+                                            prepend references = @./instances.usda@</Instances/X5_1>
+                                            uiHints = {
+                                                string displayName = "X5"
+                                            }
+                                        )
+                                        {
+                                            quatd xformOp:orient = (1, 0, 0, 0)
+                                            double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                            double3 xformOp:translate = (0, 0, 0)
+                                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                        }
+                                    }
+
+                                    def Xform "tn__A203802_1_mD6" (
+                                        displayName = "A-2038-02"
+                                        instanceable = true
+                                        prepend references = @./instances.usda@</Instances/tn__A203802_1_mD6>
+                                        uiHints = {
+                                            string displayName = "A-2038-02"
+                                        }
+                                    )
+                                    {
+                                        quatd xformOp:orient = (1, 0, 0, 0)
+                                        double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                        double3 xformOp:translate = (0, 0, 0)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                    }
+
+                                    def Cylinder "cylinder_1" (
+                                        prepend apiSchemas = ["PhysicsCollisionAPI"]
+                                        displayName = "cylinder"
+                                        uiHints = {
+                                            string displayName = "cylinder"
+                                        }
+                                    )
+                                    {
+                                        uniform token axis = "Z"
+                                        float3[] extent = [(-0.016, -0.016, -0.1498), (0.016, 0.016, 0.1498)]
+                                        double height = 0.29960000000000003
+                                        uniform token purpose = "guide"
+                                        double radius = 0.016
+                                        quatf xformOp:orient = (0.70712316, 0, 0.7070904, 0)
+                                        float3 xformOp:scale = (1, 1, 1)
+                                        double3 xformOp:translate = (0.1625, 0, 0.02)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                    }
+
+                                    def Xform "tn__A203902_1_mD6" (
+                                        displayName = "A-2039-02"
+                                        instanceable = true
+                                        prepend references = @./instances.usda@</Instances/tn__A203902_1_mD6>
+                                        uiHints = {
+                                            string displayName = "A-2039-02"
+                                        }
+                                    )
+                                    {
+                                        quatd xformOp:orient = (0, 1, 0, 0)
+                                        double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                        double3 xformOp:translate = (0.325, -2.449293598e-18, 0)
+                                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                    }
+
+                                    def Xform "visual" (
+                                        instanceable = true
+                                        prepend references = @./instances.usda@</Instances/visual>
+                                    )
+                                    {
+                                    }
+                                }
+
+                                def Xform "X8_1" (
+                                    displayName = "X8"
+                                    instanceable = true
+                                    prepend references = @./instances.usda@</Instances/X8_1>
+                                    uiHints = {
+                                        string displayName = "X8"
+                                    }
+                                )
+                                {
+                                    quatd xformOp:orient = (1, 0, 0, 0)
+                                    double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                    double3 xformOp:translate = (0, 0, 0)
+                                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                                }
+                            }
+
+                            def Xform "tn__A203802_1_mD6" (
+                                displayName = "A-2038-02"
+                                instanceable = true
+                                prepend references = @./instances.usda@</Instances/tn__A203802_1_mD6>
+                                uiHints = {
+                                    string displayName = "A-2038-02"
+                                }
+                            )
+                            {
+                                quatd xformOp:orient = (1, 0, 0, 0)
+                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                double3 xformOp:translate = (0, 0, 0)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                            }
+
+                            def Cylinder "cylinder_1" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI"]
+                                displayName = "cylinder"
+                                uiHints = {
+                                    string displayName = "cylinder"
+                                }
+                            )
+                            {
+                                uniform token axis = "Z"
+                                float3[] extent = [(-0.016, -0.016, -0.1498), (0.016, 0.016, 0.1498)]
+                                double height = 0.29960000000000003
+                                uniform token purpose = "guide"
+                                double radius = 0.016
+                                quatf xformOp:orient = (0.70712316, 0, 0.7070904, 0)
+                                float3 xformOp:scale = (1, 1, 1)
+                                double3 xformOp:translate = (0.1625, 0, 0.02)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                            }
+
+                            def Xform "tn__A203902_1_mD6" (
+                                displayName = "A-2039-02"
+                                instanceable = true
+                                prepend references = @./instances.usda@</Instances/tn__A203902_1_mD6>
+                                uiHints = {
+                                    string displayName = "A-2039-02"
+                                }
+                            )
+                            {
+                                quatd xformOp:orient = (0, 1, 0, 0)
+                                double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                                double3 xformOp:translate = (0.325, -2.449293598e-18, 0)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                            }
+
+                            def Xform "visual" (
+                                instanceable = true
+                                prepend references = @./instances.usda@</Instances/visual>
+                            )
+                            {
+                            }
+                        }
+
+                        def Xform "X8_1" (
+                            displayName = "X8"
+                            instanceable = true
+                            prepend references = @./instances.usda@</Instances/X8_1>
+                            uiHints = {
+                                string displayName = "X8"
+                            }
+                        )
+                        {
+                            quatd xformOp:orient = (1, 0, 0, 0)
+                            double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                            double3 xformOp:translate = (0, 0, 0)
+                            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                        }
+                    }
+
+                    def Xform "tn__PM214901_1_WF7" (
+                        displayName = "PM-2149-01"
+                        instanceable = true
+                        prepend references = @./instances.usda@</Instances/tn__PM214901_1_WF7>
+                        uiHints = {
+                            string displayName = "PM-2149-01"
+                        }
+                    )
+                    {
+                        quatd xformOp:orient = (0.5, 0.5, 0.5, 0.5)
+                        double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                        double3 xformOp:translate = (0, 0, 0.005)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    }
+
+                    def Xform "tn__PM215001R_1_kG7" (
+                        displayName = "PM-2150-01R"
+                        instanceable = true
+                        prepend references = @./instances.usda@</Instances/tn__PM215001R_1_kG7>
+                        uiHints = {
+                            string displayName = "PM-2150-01R"
+                        }
+                    )
+                    {
+                        quatd xformOp:orient = (0.7071067691, 0.7071067691, 0, 0)
+                        double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                        double3 xformOp:translate = (0, -0.03, 0.04)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                    }
+
+                    def Xform "visual" (
+                        instanceable = true
+                        prepend references = @./instances.usda@</Instances/visual_1>
+                    )
+                    {
+                    }
+                }
+
+                def Xform "X8_1" (
+                    displayName = "X8"
+                    instanceable = true
+                    prepend references = @./instances.usda@</Instances/X8_1>
+                    uiHints = {
+                        string displayName = "X8"
+                    }
+                )
+                {
+                    quatd xformOp:orient = (1, 0, 0, 0)
+                    double3 xformOp:scale = (0.001000000047, 0.001000000047, 0.001000000047)
+                    double3 xformOp:translate = (0, 0, 0)
+                    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+                }
+            }
+        }
+    }
+
+    def Scope "Physics"
+    {
+    }
+
+    def Scope "VisualMaterials"
+    {
+    }
+}
+
