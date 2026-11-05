@@ -1,10 +1,10 @@
-# HEBI Robotics A-2085-05G — 100% Pure-Physics Rubik's Cube Solver & Sim-to-Real Suite
+# HEBI Robotics A-2085-05G
 
 Complete simulation, closed-form 5-DoF kinematics, RGB-D computer vision, **100% pure-physics robotic manipulation**, and **Sim-to-Real hardware control** for the **HEBI Robotics A-2085-05G** (5-DoF X-Series Arm with `X5Parallel` Gripper, `J5` omitted) built on **NVIDIA Isaac Sim 6.2.0**, **Intel RealSense D435 RGB-D**, **Kociemba Two-Phase Optimal Solver**, and **`hebi-py`**.
 
 ---
 
-## 1. Zero-Cheat Pure-Physics Architecture
+## 1. Physics Architecture
 
 Previously, the Rubik's Cube had a hidden 6-DoF world-to-core servo (`/World/RubiksCube/Joints/CoreHolder`) and forced state commits that caused the cube to rotate/translate into the target state by itself even when the robot failed to physically grasp or turn it.
 
