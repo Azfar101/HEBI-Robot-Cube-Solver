@@ -443,7 +443,9 @@ class RealSenseHardwareCamera:
 
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
-        detector = cv2.aruco.ArucoDetector(aruco_dict, cv2.aruco.DetectorParameters())
+        det_params = cv2.aruco.DetectorParameters()
+        det_params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        detector = cv2.aruco.ArucoDetector(aruco_dict, det_params)
         corners, ids, _ = detector.detectMarkers(gray)
         if ids is None:
             return None
@@ -458,18 +460,19 @@ class RealSenseHardwareCamera:
 
         h = float(marker_size_m) * 0.5
         cx_w, cy_w, cz_w = marker_world_center
-        # Standard OpenCV ArUco corner order: top-left, top-right, bottom-right, bottom-left
-        obj_pts_world = np.array(
+        # OpenCV SOLVEPNP_IPPE_SQUARE requires canonical marker-centered Z=0 corners:
+        # top-left (-h,+h,0), top-right (+h,+h,0), bottom-right (+h,-h,0), bottom-left (-h,-h,0)
+        obj_pts_marker = np.array(
             [
-                [cx_w + h, cy_w + h, cz_w],
-                [cx_w + h, cy_w - h, cz_w],
-                [cx_w - h, cy_w - h, cz_w],
-                [cx_w - h, cy_w + h, cz_w],
+                [-h, +h, 0.0],
+                [+h, +h, 0.0],
+                [+h, -h, 0.0],
+                [-h, -h, 0.0],
             ],
             dtype=np.float64,
         )
         ok, rvec, tvec = cv2.solvePnP(
-            obj_pts_world,
+            obj_pts_marker,
             target_corners,
             self._intrinsics_K,
             self._dist_coeffs,
@@ -478,13 +481,23 @@ class RealSenseHardwareCamera:
         if not ok:
             return None
 
-        R_cam_world, _ = cv2.Rodrigues(rvec)
-        R_world_cam = R_cam_world.T
-        t_world_cam = -(R_world_cam @ tvec.reshape(3))
+        R_cam_marker, _ = cv2.Rodrigues(rvec)
+        T_cam_marker = np.eye(4, dtype=np.float64)
+        T_cam_marker[:3, :3] = R_cam_marker
+        T_cam_marker[:3, 3] = tvec.reshape(3)
 
-        T_world_cam = np.eye(4, dtype=np.float64)
-        T_world_cam[:3, :3] = R_world_cam
-        T_world_cam[:3, 3] = t_world_cam
+        # Marker frame (+Y_m = forward +X_w, +X_m = right -Y_w, +Z_m = up +Z_w) -> World frame
+        T_world_marker = np.eye(4, dtype=np.float64)
+        T_world_marker[:3, :3] = np.array(
+            [
+                [0.0, 1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ],
+            dtype=np.float64,
+        )
+        T_world_marker[:3, 3] = np.array([cx_w, cy_w, cz_w], dtype=np.float64)
+        T_world_cam = T_world_marker @ np.linalg.inv(T_cam_marker)
         self.set_extrinsics_cam_to_world(T_world_cam)
 
         if save_to_yaml is not None and Path(save_to_yaml).exists():

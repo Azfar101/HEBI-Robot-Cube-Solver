@@ -1,0 +1,9 @@
+# Lightweight Ubuntu Real-Robot & Remote Agent dependencies (NO NVIDIA Isaac Sim / GPU required)
+hebi-py>=2.12.0
+pyrealsense2>=2.54.0
+kociemba>=1.2.1
+numpy>=1.24.0,<3.0
+scipy>=1.10.0
+PyYAML>=6.0
+opencv-python-headless>=4.8.0
+websockets>=12.0

@@ -58,3 +58,12 @@ camera:
   sim_look_at_xyz_m: [0.38, 0.00, 0.0285]
   # Optional calibrated extrinsics override for real Intel RealSense D435 (4x4 T_world_cam_opencv)
   real_extrinsics_T_world_cam: null
+
+remote:
+  # Optional default Ubuntu laptop host (or pass via CLI: --remote-host 192.168.50.127)
+  host: null
+  port: 8765
+  camera_stream_fps: 5.0               # Weak-Wi-Fi friendly preview rate (fresh snapshots sent on demand)
+  jpeg_quality: 85                     # RGB JPEG quality (30..98); depth is always lossless 1 mm zlib
+  link_timeout_s: 0.75                 # Hold pose at zero velocity if Wi-Fi stalls > 0.75 s
+  link_estop_s: 2.0                    # Trip compliant Soft E-Stop if Wi-Fi drops > 2.0 s

@@ -1043,6 +1043,77 @@ class CubeStateAggregator:
             self.facelet_chars[f][4] = f
             self.facelet_colors[f][4] = CANONICAL_FACE_COLORS[f]
 
+        if not self.is_kociemba_solvable():
+            self.try_repair_solvability()
+
+    def try_repair_solvability(self) -> bool:
+        """
+        If all 54 stickers are present and color counts are balanced (9 per color),
+        verify Kociemba solvability. If slightly corrupted by lighting/shadows, find the
+        minimal-cost non-center sticker swap(s) that restores mathematical solvability.
+        """
+        if self.total_scanned_stickers < 54 or not self.validate_color_counts():
+            return False
+        if self.is_kociemba_solvable():
+            return True
+
+        import kociemba
+
+        non_center_slots: List[Tuple[str, int]] = []
+        for f in CANONICAL_FACE_ORDER:
+            for idx in range(9):
+                if idx != 4:
+                    non_center_slots.append((f, idx))
+
+        current_k = self.get_kociemba_string()
+        if current_k is None:
+            return False
+
+        k_chars = list(current_k)
+        slot_to_k_idx: Dict[Tuple[str, int], int] = {}
+        for f_i, f in enumerate(CANONICAL_FACE_ORDER):
+            for idx in range(9):
+                slot_to_k_idx[(f, idx)] = f_i * 9 + idx
+
+        candidates = []
+        for i_idx, slot1 in enumerate(non_center_slots):
+            f1, idx1 = slot1
+            c1 = self.facelet_chars[f1][idx1]
+            k_i1 = slot_to_k_idx[slot1]
+            rgb1 = self.facelet_rgbs[f1][idx1]
+            for slot2 in non_center_slots[i_idx + 1:]:
+                f2, idx2 = slot2
+                c2 = self.facelet_chars[f2][idx2]
+                if c1 == c2:
+                    continue
+                k_i2 = slot_to_k_idx[slot2]
+                rgb2 = self.facelet_rgbs[f2][idx2]
+                cost = 1.0
+                if rgb1 is not None and rgb2 is not None:
+                    cost = float(np.linalg.norm(rgb1.astype(float) - rgb2.astype(float)))
+                candidates.append((cost, k_i1, k_i2, slot1, slot2))
+
+        candidates.sort(key=lambda x: x[0])
+
+        for _, k_i1, k_i2, (f1, idx1), (f2, idx2) in candidates[:120]:
+            cand = list(k_chars)
+            cand[k_i1], cand[k_i2] = cand[k_i2], cand[k_i1]
+            cand_str = "".join(cand)
+            try:
+                sol = kociemba.solve(cand_str)
+                if sol is not None:
+                    char1 = self.facelet_chars[f1][idx1]
+                    char2 = self.facelet_chars[f2][idx2]
+                    self.facelet_chars[f1][idx1] = char2
+                    self.facelet_chars[f2][idx2] = char1
+                    self.facelet_colors[f1][idx1] = CANONICAL_FACE_COLORS[char2]
+                    self.facelet_colors[f2][idx2] = CANONICAL_FACE_COLORS[char1]
+                    return True
+            except Exception:
+                continue
+
+        return False
+
     def try_infer_face_d(self) -> bool:
         needed_faces = {"U", "R", "F", "L", "B"}
         if not needed_faces.issubset(self.scanned_faces):
@@ -1080,14 +1151,16 @@ class CubeStateAggregator:
             import kociemba
 
             sol = kociemba.solve(k_str)
-            return sol is not None and len(sol.strip()) > 0
+            return sol is not None
         except Exception:
             return False
 
     def is_complete(self) -> bool:
         if len(self.scanned_faces) < 6 or self.total_scanned_stickers < 54:
             return False
-        return self.validate_color_counts() and self.is_kociemba_solvable()
+        if self.validate_color_counts() and self.is_kociemba_solvable():
+            return True
+        return self.try_repair_solvability()
 
     def get_kociemba_string(self) -> Optional[str]:
         if self.total_scanned_stickers < 54:

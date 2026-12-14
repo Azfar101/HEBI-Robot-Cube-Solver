@@ -11,8 +11,8 @@ Zero Simulator Cheats Guarantee:
 Physical Manipulation Primitives (Verified in PhysX & Hardware-Safe):
 - `OBSERVE_CLEAR`: Retracts arm to an unoccluded park posture (`[-0.12, 1.35, 2.15, 0.55, 0.0]`) for camera scans.
 - `ALIGN_TO_RADIAL`: Centers the cube at `[0.38, 0.0]` and aligns its horizontal faces with the arm's radial plane `q1`.
-- `FLIP_90`: Grasps with `+10 mm` forward TCP bias at `Z = 16 mm`, lifts to `Z = 105 mm`, pitches inward to
-  `beta = -84 deg` (`J6 = 0`), places gently at `Z_cube = 31.5 mm`, and retracts along `-z_tcp(-84 deg)`.
+- `FLIP_90`: Grasps with safe 45-deg tilted approach (`beta = +45 deg`), lifts, pitches 90 deg inward to
+  `beta = -45 deg` (`J6 = 0`), places gently at `Z_cube = 30.5 mm`, maintaining > 55 mm link clearance above table.
 - `TWIST_FLOOR_LAYER`: Clamps ONLY the upper 2 layers (`U + E`) at `Z_tcp = 25.5 mm` (`5 mm` above the bottom slice),
   lifts & tilts to `beta = -45 deg` (`Z_cube = 39.2 mm`) so the floor geometrically locks the bottom 57 mm edge,
   rotates `J6` (`-90 deg` = CW, `+90 deg` = CCW, `-180 deg` = double turn, with `4.5 deg` detent overtwist),
@@ -312,9 +312,11 @@ class RubiksManipulator:
     def _build_flip_side_face_to_floor_segments(self, target_side_face: str) -> List[ManipSegment]:
         """
         Flip a currently HORIZONTAL side face `target_side_face` directly onto the floor (`-Z_world`)
-        using the verified `-84 deg` inward pitch maneuver (`J6 -> 0`), placing the cube cleanly at
-        `self.nominal_xy` already aligned with the arm's radial plane `q1_nom`.
+        using a safe 45-degree tilted approach maneuver (approaching at pitch_beta = +45 deg,
+        pitching 90 deg in air to -45 deg), placing the cube cleanly at `self.nominal_xy`
+        while maintaining >= 57 mm link clearance to the table at all times.
         """
+        segs: List[ManipSegment] = []
         cx, cy = float(self.tracked_cube_pos[0]), float(self.tracked_cube_pos[1])
         dx, dy = float(self.nominal_xy[0]), float(self.nominal_xy[1])
 
@@ -323,41 +325,58 @@ class RubiksManipulator:
 
         q1_src_rad = self.kinematics.compute_radial_plane_angle(np.array([cx, cy, self.table_z + 0.0285]))
         q1_src_deg = math.degrees(q1_src_rad)
-        gamma_grasp = _wrap_deg_180(q1_src_deg - theta_face_deg)
+        yaw_err_deg = self._compute_cube_radial_yaw_error_deg(cx, cy)
+        extra_yaw = _wrap_deg_180(q1_src_deg - theta_face_deg + yaw_err_deg)
 
-        rot_grasp, _ = self.kinematics.build_5dof_rotation(q1_src_rad, 0.0, gamma_grasp)
-        x_tcp_grasp = rot_grasp[:, 0]
-        grasp_xy = np.array([cx, cy], dtype=np.float64) + 0.010 * x_tcp_grasp[:2]
+        # Pre-align cube so target_side_face points squarely along +r_hat:
+        xy_drift = math.hypot(cx - dx, cy - dy)
+        if abs(extra_yaw) > 3.0 or xy_drift > 0.012:
+            segs.extend(
+                self._build_align_and_yaw_segments(
+                    np.array([cx, cy]),
+                    np.array([dx, dy]),
+                    extra_world_yaw_deg=extra_yaw,
+                    align_to_world_axes=False,
+                )
+            )
+            cx, cy = float(self.tracked_cube_pos[0]), float(self.tracked_cube_pos[1])
 
         q1_dst_rad = self.kinematics.compute_radial_plane_angle(np.array([dx, dy, self.table_z + 0.0285]))
-        flip_beta = -84.0
+        approach_beta = 45.0
+        flip_beta = -45.0
+
+        rot_approach, _ = self.kinematics.build_5dof_rotation(q1_dst_rad, approach_beta, 0.0)
+        z_tcp_app = rot_approach[:, 2]
+
         rot_flip, _ = self.kinematics.build_5dof_rotation(q1_dst_rad, flip_beta, 0.0)
-        x_tcp_flip = rot_flip[:, 0]
         z_tcp_flip = rot_flip[:, 2]
 
-        p_cube_place = np.array([dx, dy, self.table_z + 0.0310], dtype=np.float64)
-        p_tcp_place = p_cube_place + 0.010 * x_tcp_flip + 0.0125 * z_tcp_flip
-        p_tcp_approach = np.array([dx, dy, self.table_z + 0.085], dtype=np.float64) + 0.010 * x_tcp_flip + 0.0125 * z_tcp_flip
-        p_tcp_retract = p_tcp_place - 0.020 * z_tcp_flip + np.array([0.0, 0.0, 0.072], dtype=np.float64)
+        p_cube_center = np.array([dx, dy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
+        p_tcp_grasp = p_cube_center + np.array([0.0, 0.0, 0.002], dtype=np.float64)
+        p_tcp_app_hover = p_tcp_grasp - 0.080 * z_tcp_app
+        p_tcp_lift = p_tcp_grasp + np.array([0.0, 0.0, 0.045], dtype=np.float64)
+        p_tcp_place = p_cube_center + np.array([0.0, 0.0, 0.002], dtype=np.float64)
+        p_tcp_pre_place = p_tcp_place - 0.035 * z_tcp_flip + np.array([0.0, 0.0, 0.035], dtype=np.float64)
+        p_tcp_retract = p_tcp_place - 0.048 * z_tcp_flip + np.array([0.0, 0.0, 0.025], dtype=np.float64)
 
-        turn_dur = max(0.70, abs(gamma_grasp) / 130.0 + 0.50)
-
-        segs = [
-            ManipSegment(f"Flip->{target_side_face}: Hover", 0.55, self.grip_open_rad, target_pos=np.array([grasp_xy[0], grasp_xy[1], self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp),
-            ManipSegment(f"Flip->{target_side_face}: Descend", 0.45, self.grip_open_rad, target_pos=np.array([grasp_xy[0], grasp_xy[1], self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp),
-            ManipSegment(f"Flip->{target_side_face}: Clamp", 0.30, self.grip_full_rad, target_pos=np.array([grasp_xy[0], grasp_xy[1], self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp),
-            ManipSegment(f"Flip->{target_side_face}: Lift", 0.48, self.grip_full_rad, target_pos=np.array([grasp_xy[0], grasp_xy[1], self.z_lift + 0.008]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp),
-            ManipSegment(f"Flip->{target_side_face}: Pitch -84", turn_dur, self.grip_full_rad, target_pos=p_tcp_approach, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
-            ManipSegment(f"Flip->{target_side_face}: Place", 0.50, self.grip_full_rad, target_pos=p_tcp_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
-            ManipSegment(f"Flip->{target_side_face}: Release", 0.30, self.grip_open_rad, target_pos=p_tcp_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
-            ManipSegment(f"Flip->{target_side_face}: Retract Up", 0.48, self.grip_open_rad, target_pos=p_tcp_retract, pitch_beta_deg=-60.0, roll_gamma_deg=0.0),
-            ManipSegment(f"Flip->{target_side_face}: Clear", 0.45, self.grip_open_rad, target_pos=np.array([dx, dy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=0.0),
-        ]
+        segs.extend(
+            [
+                ManipSegment(f"Flip->{target_side_face}: Hover +45", 0.50, self.grip_open_rad, target_pos=p_tcp_app_hover, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Descend +45", 0.40, self.grip_open_rad, target_pos=p_tcp_grasp, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Clamp +45", 0.30, self.grip_full_rad, target_pos=p_tcp_grasp, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Lift +45", 0.40, self.grip_full_rad, target_pos=p_tcp_lift, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Rotate 90 Air", 0.65, self.grip_full_rad, target_pos=p_tcp_pre_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Place -45", 0.45, self.grip_full_rad, target_pos=p_tcp_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Release -45", 0.28, self.grip_open_rad, target_pos=p_tcp_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Retract Up", 0.42, self.grip_open_rad, target_pos=p_tcp_retract, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Clear", 0.45, self.grip_open_rad, target_pos=np.array([dx, dy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=0.0),
+            ]
+        )
 
         # Update dead-reckoned cube rotation:
-        # Grasp frame `rot_grasp` maps rigidly to `rot_flip_settled` (`beta = -90 deg`, `gamma = 0`)!
-        rot_settled, _ = self.kinematics.build_5dof_rotation(q1_dst_rad, -90.0, 0.0)
-        self.tracked_cube_rot = rot_settled @ rot_grasp.T @ self.tracked_cube_rot
+        rot_settled, _ = self.kinematics.build_5dof_rotation(q1_dst_rad, flip_beta, 0.0)
+        delta_R = rot_settled @ rot_approach.T
+        self.tracked_cube_rot = delta_R @ self.tracked_cube_rot
         self.tracked_cube_pos = np.array([dx, dy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
         self.tracked_box_yaw_deg = _wrap_deg_45(math.degrees(q1_dst_rad))
         return segs
@@ -626,6 +645,10 @@ class RubiksManipulator:
                             if not self.solve_queue:
                                 self.status_text = "Already Solved!"
                                 return
+                        else:
+                            self.active_action = ManipulationAction.NONE
+                            self.status_text = "Already Solved!"
+                            return
                 else:
                     self.active_action = ManipulationAction.NONE
                     self.status_text = "Scan Complete (54/54)"

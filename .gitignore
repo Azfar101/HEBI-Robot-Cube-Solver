@@ -1,0 +1,18 @@
+# Local Python environments (NEVER commit Windows .venv to cross-platform repo)
+.venv/
+venv/
+env/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local runtime / VPN state / logs
+.tailscale-state/
+*.log
+
+# OS noise
+.DS_Store
+Thumbs.db

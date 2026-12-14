@@ -23,6 +23,8 @@ from .kinematics import (
 from .manipulator import ManipulationAction, RubiksManipulator
 from .real_hardware import ControlBridgeMode, HebiRealRobotBridge
 from .realsense_camera import RealSenseHardwareCamera, StationaryRealSenseCamera
+from .remote_bridge import RemoteHardwareClient, RemoteHebiRobotBridge, RemoteRealSenseCamera
+from .remote_protocol import DEFAULT_BRIDGE_PORT
 from .rubiks_cube import RubiksCube
 
 __all__ = [
@@ -31,6 +33,10 @@ __all__ = [
     "OBSERVE_CLEAR_JOINTS",
     "HebiRealRobotBridge",
     "ControlBridgeMode",
+    "RemoteHardwareClient",
+    "RemoteHebiRobotBridge",
+    "RemoteRealSenseCamera",
+    "DEFAULT_BRIDGE_PORT",
     "StationaryRealSenseCamera",
     "RealSenseHardwareCamera",
     "RubiksCube",

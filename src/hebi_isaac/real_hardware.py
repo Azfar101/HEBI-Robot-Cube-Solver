@@ -16,6 +16,7 @@ Sim-to-Real Safety Architecture:
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -272,6 +273,27 @@ class HebiRealRobotBridge:
         if fbk is None:
             return None
         return np.asarray(fbk.position, dtype=np.float64).copy()
+
+    def get_health_telemetry(self) -> Dict[str, Optional[float]]:
+        """Return latest bus voltage [V] and peak motor temperature [C] from cached feedback."""
+        if self.arm_feedback is None or self.arm_group is None:
+            return {"bus_voltage_v": None, "max_temp_c": None}
+        bus_v = None
+        max_temp = None
+        try:
+            if hasattr(self.arm_feedback, "voltage") and len(self.arm_feedback.voltage) > 0:
+                vals = np.asarray(self.arm_feedback.voltage, dtype=np.float64)
+                finite = vals[np.isfinite(vals)]
+                if finite.size > 0:
+                    bus_v = float(np.mean(finite))
+            if hasattr(self.arm_feedback, "motor_temperature") and len(self.arm_feedback.motor_temperature) > 0:
+                vals = np.asarray(self.arm_feedback.motor_temperature, dtype=np.float64)
+                finite = vals[np.isfinite(vals)]
+                if finite.size > 0:
+                    max_temp = float(np.max(finite))
+        except Exception:
+            pass
+        return {"bus_voltage_v": bus_v, "max_temp_c": max_temp}
 
     def smooth_move_to(
         self,

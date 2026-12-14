@@ -18,6 +18,11 @@ Usage:
 
   5. Calibrate Physical RealSense D435 Tabletop Extrinsics from ArUco Marker:
      .venv\\Scripts\\python.exe run_simulation.py --calibrate-camera --aruco-id 0
+
+  6. Remote Sim-to-Real via Ubuntu Laptop Agent (`scripts/robot_agent.py`):
+     .venv\\Scripts\\python.exe run_simulation.py --remote-host 192.168.50.127 --real-robot --real-camera
+     .venv\\Scripts\\python.exe run_simulation.py --scan-only --remote-host 192.168.50.127
+     .venv\\Scripts\\python.exe run_simulation.py --calibrate-camera --remote-host 192.168.50.127 --save-calibration
 """
 
 from __future__ import annotations
@@ -58,14 +63,32 @@ def _disable_windows_console_quickedit() -> None:
         pass
 
 
-def run_network_scan_only() -> int:
-    from hebi_isaac.real_hardware import HebiRealRobotBridge
+def run_network_scan_only(remote_host: str | None = None, remote_port: int = 8765) -> int:
+    print("=" * 72)
+    if remote_host:
+        from hebi_isaac.remote_bridge import RemoteHardwareClient, RemoteHebiRobotBridge
 
-    print("=" * 72)
-    print("Scanning local network for physical HEBI Robotics actuators...")
-    print("=" * 72)
-    bridge = HebiRealRobotBridge()
-    modules = bridge.scan_network(wait_time_s=2.5)
+        print(f"Scanning Ethernet on remote Ubuntu agent ({remote_host}:{remote_port}) for HEBI actuators...")
+        print("=" * 72)
+        client = RemoteHardwareClient(host=remote_host, port=remote_port)
+        if not client.start(wait_connect_s=3.0):
+            print(f"[ERROR] Could not connect to Ubuntu robot_agent at ws://{remote_host}:{remote_port}")
+            print(f"        Detail: {client.last_error}")
+            client.stop()
+            return 1
+        try:
+            bridge = RemoteHebiRobotBridge(client)
+            modules = bridge.scan_network(wait_time_s=2.5)
+        finally:
+            client.stop()
+    else:
+        from hebi_isaac.real_hardware import HebiRealRobotBridge
+
+        print("Scanning local network for physical HEBI Robotics actuators...")
+        print("=" * 72)
+        bridge = HebiRealRobotBridge()
+        modules = bridge.scan_network(wait_time_s=2.5)
+
     if not modules:
         print("[INFO] No HEBI modules detected on the network right now.")
         print("       When you connect your HEBI arm via Ethernet and power it on,")
@@ -73,42 +96,74 @@ def run_network_scan_only() -> int:
     else:
         print(f"[OK] Discovered {len(modules)} HEBI module(s):")
         for m in modules:
-            print(f"  - Family: {m.family:<12} Name: {m.name:<16} Serial: {m.serial_number:<10} MAC: {m.mac_address}")
+            print(f"  - Family: {m.family:<12} Name: {m.name:<16} Serial: {m.serial_number:<12} MAC: {m.mac_address}")
     return 0
 
 
-def run_camera_calibration_only(aruco_id: int = 0) -> int:
-    import numpy as np
-    from hebi_isaac.kinematics import load_sim2real_config
-    from hebi_isaac.realsense_camera import RealSenseHardwareCamera
+def run_camera_calibration_only(
+    aruco_id: int = 0,
+    remote_host: str | None = None,
+    remote_port: int = 8765,
+    save_to_yaml: bool = False,
+) -> int:
+    from hebi_isaac.kinematics import DEFAULT_SIM2REAL_YAML, load_sim2real_config
 
     cfg = load_sim2real_config()
     cam_cfg = cfg.get("camera", {})
-    cam = RealSenseHardwareCamera(
-        width=int(cam_cfg.get("width", 640)),
-        height=int(cam_cfg.get("height", 480)),
-        fps=int(cam_cfg.get("fps", 30)),
-    )
+    client = None
+    if remote_host:
+        from hebi_isaac.remote_bridge import RemoteHardwareClient, RemoteRealSenseCamera
+
+        client = RemoteHardwareClient(host=remote_host, port=remote_port)
+        if not client.start(wait_connect_s=3.0):
+            print(f"[ERROR] Could not connect to Ubuntu robot_agent at ws://{remote_host}:{remote_port}")
+            client.stop()
+            return 1
+        cam = RemoteRealSenseCamera(
+            client,
+            width=int(cam_cfg.get("width", 640)),
+            height=int(cam_cfg.get("height", 480)),
+            fps=int(cam_cfg.get("fps", 30)),
+        )
+    else:
+        from hebi_isaac.realsense_camera import RealSenseHardwareCamera
+
+        cam = RealSenseHardwareCamera(
+            width=int(cam_cfg.get("width", 640)),
+            height=int(cam_cfg.get("height", 480)),
+            fps=int(cam_cfg.get("fps", 30)),
+        )
+
     if not cam.initialize_sensor():
-        print("[ERROR] Could not start physical Intel RealSense D435 camera (`pyrealsense2`).")
+        print("[ERROR] Could not start Intel RealSense D435 camera.")
+        if client is not None:
+            client.stop()
         return 1
     try:
         marker_xy = cam_cfg.get("aruco_table_xy_m", [0.38, 0.0])
         marker_len = float(cam_cfg.get("aruco_marker_size_m", 0.050))
+        yaml_target = DEFAULT_SIM2REAL_YAML if save_to_yaml else None
         T_world_cam = cam.calibrate_extrinsics_from_aruco(
             marker_size_m=marker_len,
-            marker_world_pos=np.array([marker_xy[0], marker_xy[1], 0.0], dtype=np.float64),
-            aruco_id=aruco_id,
+            marker_world_center=(float(marker_xy[0]), float(marker_xy[1]), 0.0),
+            marker_id=aruco_id,
+            save_to_yaml=yaml_target,
         )
         if T_world_cam is None:
             print(f"[ERROR] ArUco marker ID={aruco_id} not detected in camera view.")
             return 1
-        print("[OK] Calibrated RealSense D435 `real_extrinsics_T_world_cam` (paste into config/solver_sim2real.yaml):")
+        print("[OK] Calibrated RealSense D435 `real_extrinsics_T_world_cam`:")
         for row in T_world_cam:
             print(f"  - [{row[0]:.6f}, {row[1]:.6f}, {row[2]:.6f}, {row[3]:.6f}]")
+        if save_to_yaml:
+            print(f"[OK] Saved directly to {DEFAULT_SIM2REAL_YAML}")
+        else:
+            print("     (Re-run with --save-calibration to write automatically into config/solver_sim2real.yaml)")
         return 0
     finally:
         cam.stop()
+        if client is not None:
+            client.stop()
 
 
 def _step_until_manipulator_idle(sim, sim_app, max_frames: int) -> int:
@@ -131,6 +186,8 @@ def run_simulation(
     hide_gizmo: bool = False,
     real_robot: bool = False,
     real_camera: bool = False,
+    remote_host: str | None = None,
+    remote_port: int = 8765,
 ) -> int:
     _disable_windows_console_quickedit()
 
@@ -168,6 +225,8 @@ def run_simulation(
             headless=headless_test,
             show_target_gizmo=(not headless_test and not hide_gizmo),
             use_real_camera=real_camera,
+            remote_host=remote_host,
+            remote_port=remote_port,
         )
         sim.setup_scene()
         sim.initialize_articulation()
@@ -371,7 +430,7 @@ def run_simulation(
                 sim_app.update()
 
             sim.realign_face_to_floor("F")
-            flip_frames = _step_until_manipulator_idle(sim, sim_app, max_frames=550)
+            flip_frames = _step_until_manipulator_idle(sim, sim_app, max_frames=700)
             for _ in range(20):
                 sim.step_control()
                 sim_app.update()
@@ -512,6 +571,8 @@ def run_simulation(
                 sim.hardware_bridge.disconnect()
             if "sim" in locals() and hasattr(sim.realsense_camera, "stop"):
                 sim.realsense_camera.stop()
+            if "sim" in locals():
+                sim.shutdown_remote()
         except Exception:
             pass
         if exit_code != 0:
@@ -528,20 +589,30 @@ def main() -> int:
     parser.add_argument("--real-camera", action="store_true", help="Use physical USB3 Intel RealSense D435 camera (`pyrealsense2`)")
     parser.add_argument("--calibrate-camera", action="store_true", help="Calibrate physical RealSense extrinsics from tabletop ArUco marker")
     parser.add_argument("--aruco-id", type=int, default=0, help="ArUco marker ID (DICT_4X4_50) for --calibrate-camera")
+    parser.add_argument("--save-calibration", action="store_true", help="Write calibrated RealSense extrinsics directly to config/solver_sim2real.yaml")
+    parser.add_argument("--remote-host", type=str, default=None, help="Connect to Ubuntu robot_agent.py at this IP/hostname (e.g. 192.168.50.127)")
+    parser.add_argument("--remote-port", type=int, default=8765, help="WebSocket port for Ubuntu robot_agent.py (default: 8765)")
     parser.add_argument("--max-frames", type=int, default=0, help="Optional frame limit for automated GUI smoke testing")
     parser.add_argument("--hide-gizmo", action="store_true", help="Hide 3D target gizmo meshes from viewport")
     args = parser.parse_args()
 
     if args.scan_only:
-        return run_network_scan_only()
+        return run_network_scan_only(remote_host=args.remote_host, remote_port=args.remote_port)
     if args.calibrate_camera:
-        return run_camera_calibration_only(aruco_id=args.aruco_id)
+        return run_camera_calibration_only(
+            aruco_id=args.aruco_id,
+            remote_host=args.remote_host,
+            remote_port=args.remote_port,
+            save_to_yaml=args.save_calibration,
+        )
     return run_simulation(
         headless_test=args.headless_test,
         max_frames=args.max_frames,
         hide_gizmo=args.hide_gizmo,
         real_robot=args.real_robot,
         real_camera=args.real_camera,
+        remote_host=args.remote_host,
+        remote_port=args.remote_port,
     )
 
 

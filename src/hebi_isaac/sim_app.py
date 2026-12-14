@@ -42,6 +42,8 @@ from .kinematics import (
 from .manipulator import ManipulationAction, RubiksManipulator
 from .real_hardware import ControlBridgeMode, HebiRealRobotBridge
 from .realsense_camera import RealSenseHardwareCamera, StationaryRealSenseCamera
+from .remote_bridge import RemoteHardwareClient, RemoteHebiRobotBridge, RemoteRealSenseCamera
+from .remote_protocol import DEFAULT_BRIDGE_PORT
 from .rubiks_cube import RubiksCube, SOLVED_KOCIEMBA_STRING
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -257,6 +259,8 @@ class HebiIsaacSimulation:
         headless: bool = False,
         show_target_gizmo: bool = True,
         use_real_camera: bool = False,
+        remote_host: Optional[str] = None,
+        remote_port: Optional[int] = None,
     ):
         self.simulation_app = simulation_app
         self.headless = bool(headless)
@@ -265,6 +269,7 @@ class HebiIsaacSimulation:
 
         self.sim2real_cfg = load_sim2real_config()
         rcfg = self.sim2real_cfg.get("robot", {})
+        remote_cfg = self.sim2real_cfg.get("remote", {})
         base_off = rcfg.get("base_offset_xyz", [0.0, 0.0, 0.02])
         self.ROBOT_BASE_OFFSET = np.asarray(base_off, dtype=np.float64)
 
@@ -273,7 +278,19 @@ class HebiIsaacSimulation:
             enable_gas_spring_comp=bool(rcfg.get("enable_gas_spring_comp", False)),
             gas_spring_offset_nm=rcfg.get("gas_spring_offset_nm", [0.0, -7.0, 0.0, 0.0, 0.0]),
         )
-        self.hardware_bridge = HebiRealRobotBridge(config=self.sim2real_cfg)
+
+        resolved_host = remote_host if remote_host is not None else remote_cfg.get("host")
+        resolved_port = int(remote_port if remote_port is not None else remote_cfg.get("port", DEFAULT_BRIDGE_PORT))
+        self.remote_host: Optional[str] = str(resolved_host).strip() if resolved_host else None
+        self.remote_port: int = resolved_port
+        self.remote_client: Optional[RemoteHardwareClient] = None
+
+        if self.remote_host:
+            self.remote_client = RemoteHardwareClient(host=self.remote_host, port=self.remote_port)
+            self.remote_client.start(wait_connect_s=2.0)
+            self.hardware_bridge: Any = RemoteHebiRobotBridge(self.remote_client, config=self.sim2real_cfg)
+        else:
+            self.hardware_bridge = HebiRealRobotBridge(config=self.sim2real_cfg)
 
         self.control_mode: SimControlMode = SimControlMode.TARGET_IK
         self.track_orientation: bool = True
@@ -407,12 +424,22 @@ class HebiIsaacSimulation:
         cam_cfg = self.sim2real_cfg.get("camera", {})
         if self.use_real_camera:
             ext = cam_cfg.get("real_extrinsics_T_world_cam")
-            self.realsense_camera = RealSenseHardwareCamera(
-                width=int(cam_cfg.get("width", 640)),
-                height=int(cam_cfg.get("height", 480)),
-                fps=int(cam_cfg.get("fps", 30)),
-                extrinsics_T_world_cam=np.asarray(ext, dtype=np.float64) if ext is not None else None,
-            )
+            ext_arr = np.asarray(ext, dtype=np.float64) if ext is not None else None
+            if self.remote_client is not None:
+                self.realsense_camera = RemoteRealSenseCamera(
+                    self.remote_client,
+                    width=int(cam_cfg.get("width", 640)),
+                    height=int(cam_cfg.get("height", 480)),
+                    fps=int(cam_cfg.get("fps", 30)),
+                    extrinsics_T_world_cam=ext_arr,
+                )
+            else:
+                self.realsense_camera = RealSenseHardwareCamera(
+                    width=int(cam_cfg.get("width", 640)),
+                    height=int(cam_cfg.get("height", 480)),
+                    fps=int(cam_cfg.get("fps", 30)),
+                    extrinsics_T_world_cam=ext_arr,
+                )
             # Also render the visual mount in Isaac Sim so viewport looks complete
             StationaryRealSenseCamera(self.stage)
         else:
@@ -425,7 +452,7 @@ class HebiIsaacSimulation:
         )
         self.state_aggregator = CubeStateAggregator(
             self.cube_pose_estimator,
-            allow_topological_d_inference=False,
+            allow_topological_d_inference=True,
         )
 
         create_vision_estimated_cube_visualizer(
@@ -439,8 +466,8 @@ class HebiIsaacSimulation:
                 from isaacsim.core.utils.viewports import set_camera_view
 
                 set_camera_view(
-                    eye=np.array([1.05, -1.05, 0.72]),
-                    target=np.array([0.24, 0.0, 0.16]),
+                    eye=np.array([0.65, -0.35, 0.30]),
+                    target=np.array([0.38, 0.0, 0.04]),
                     camera_prim_path="/OmniverseKit_Persp",
                 )
             except Exception:
@@ -1005,7 +1032,7 @@ class HebiIsaacSimulation:
                         gs_cb = ui.CheckBox(width=22)
                         gs_cb.model.set_value(self.kinematics.enable_gas_spring_comp)
                         gs_cb.model.add_value_changed_fn(
-                            lambda m: setattr(self.kinematics, "enable_gas_spring_comp", bool(m.get_value_as_bool()))
+                            lambda m: self._on_gas_spring_toggled(bool(m.get_value_as_bool()))
                         )
 
                     ui.Separator(height=6)
@@ -1046,8 +1073,14 @@ class HebiIsaacSimulation:
 
                     ui.Separator(height=6)
                     ui.Label("8. Intel RealSense D435 RGB-D Perception", style={"font_size": 14, "color": 0xFFFFCC66})
+                    if self.use_real_camera and self.remote_host:
+                        cam_hdr = f"Sensor: Remote RealSense D435 ({self.remote_host}:{self.remote_port}) | Live RGB-D"
+                    elif self.use_real_camera:
+                        cam_hdr = "Sensor: Local USB3 RealSense D435 | Live RGB-D"
+                    else:
+                        cam_hdr = "Sensor: 640x480 Sim RGB-D | Pitch: -45.0 deg | Ready"
                     self._camera_status_label = ui.Label(
-                        "Sensor: 640x480 RGB-D | Pitch: -45.0 deg | Ready",
+                        cam_hdr,
                         word_wrap=True,
                         style={"color": 0xFF88DDFF},
                     )
@@ -1158,6 +1191,15 @@ class HebiIsaacSimulation:
         if self._hw_status_label is not None:
             self._hw_status_label.text = f"Hardware: {self.hardware_bridge.last_status_message}"
 
+    def _on_gas_spring_toggled(self, enabled: bool) -> None:
+        self.kinematics.enable_gas_spring_comp = bool(enabled)
+        if hasattr(self.hardware_bridge, "set_gas_spring_enabled"):
+            self.hardware_bridge.set_gas_spring_enabled(bool(enabled))
+
+    def shutdown_remote(self) -> None:
+        if self.remote_client is not None:
+            self.remote_client.stop()
+
     def _set_bridge_mode(self, mode: ControlBridgeMode) -> None:
         if mode != ControlBridgeMode.SIM_ONLY and not self.hardware_bridge.is_connected:
             self.hardware_bridge.last_status_message = "Connect Real Arm first before enabling SIM_TO_REAL / REAL_TO_SIM."
@@ -1228,6 +1270,9 @@ class HebiIsaacSimulation:
                 self._status_label.text = f"Robot Flipping Face '{face}' to Floor"
 
     def start_full_cube_scan(self) -> None:
+        if self.cube_pose_estimator is not None:
+            self.cube_pose_estimator.reset_temporal_filter()
+        self.estimate_cube_pose_from_camera(bypass_temporal_filter=True)
         if self.state_aggregator is not None:
             self.state_aggregator.reset()
         if self._full_scan_status_label is not None:
@@ -1241,6 +1286,9 @@ class HebiIsaacSimulation:
 
     def start_full_scan_and_solve(self) -> None:
         """Full autonomous pipeline: 100% camera scan (54/54) -> Kociemba -> physical robot solve!"""
+        if self.cube_pose_estimator is not None:
+            self.cube_pose_estimator.reset_temporal_filter()
+        self.estimate_cube_pose_from_camera(bypass_temporal_filter=True)
         if self.state_aggregator is not None:
             self.state_aggregator.reset()
         if self._full_scan_status_label is not None:
@@ -1353,6 +1401,16 @@ class HebiIsaacSimulation:
             pos_str = f"Cube XYZ: [{c_pos[0]:.3f}, {c_pos[1]:.3f}, {c_pos[2]:.3f}] (Floor={floor_face}, Axis={axis_name})"
             self._rubiks_status_label.text = f"{pos_str}\nState: {hist_str}{solve_q}{manip_info}"
 
+        if self._full_scan_status_label is not None and self.rubiks_manipulator is not None:
+            if self.rubiks_manipulator.active_action == ManipulationAction.SOLVE_CUBE:
+                n_left = len(self.rubiks_manipulator.solve_queue)
+                self._full_scan_status_label.text = f"Robot Solving Physically ({n_left} moves left)... | {self.rubiks_manipulator.status_text}"
+            elif self.rubiks_manipulator.status_text == "Already Solved!":
+                self._full_scan_status_label.text = "Scan Complete: Cube is already solved!"
+            elif self.rubiks_cube is not None and self.rubiks_cube.is_solved() and not self.rubiks_manipulator.is_busy:
+                if "Scan Complete" not in self._full_scan_status_label.text and "Ready" not in self._full_scan_status_label.text:
+                    self._full_scan_status_label.text = "Solve Complete! Cube is 100% solved on tabletop."
+
     def estimate_cube_pose_from_camera(self, bypass_temporal_filter: bool = False) -> Optional[CubePoseEstimate]:
         if self.realsense_camera is None or self.cube_pose_estimator is None:
             return None
@@ -1360,7 +1418,10 @@ class HebiIsaacSimulation:
         if was_gizmo_visible:
             self.set_target_gizmo_visibility(False)
         try:
-            rgb, depth = self.realsense_camera.capture_rgbd()
+            if bypass_temporal_filter and hasattr(self.realsense_camera, "capture_fresh_rgbd"):
+                rgb, depth = self.realsense_camera.capture_fresh_rgbd(timeout_s=0.6)
+            else:
+                rgb, depth = self.realsense_camera.capture_rgbd()
             if rgb is None or depth is None:
                 return None
             t_start = time.perf_counter()
@@ -1409,6 +1470,26 @@ class HebiIsaacSimulation:
                     self._camera_image_provider.set_data_array(rgba, [320, 240])
                 except Exception:
                     pass
+        else:
+            # Always display the live RGB-D feed even when no Rubik's Cube is currently detected
+            if self._camera_image_provider is not None and rgb is not None:
+                try:
+                    resized_rgb = cv2.resize(rgb, (320, 240), interpolation=cv2.INTER_LINEAR)
+                    rgba = cv2.cvtColor(resized_rgb, cv2.COLOR_RGB2RGBA)
+                    self._camera_image_provider.set_data_array(rgba, [320, 240])
+                except Exception:
+                    pass
+            if self._vision_status_label is not None and depth is not None:
+                h_d, w_d = depth.shape[:2]
+                center_d = float(depth[h_d // 2, w_d // 2])
+                valid_d = depth[depth > 0.0]
+                med_d = float(np.median(valid_d)) if valid_d.size > 0 else 0.0
+                self._vision_status_label.text = (
+                    f"No Rubik's Cube detected yet (Live RGB-D streaming)\n"
+                    f"Center Depth: {center_d:.3f} m | Median: {med_d:.3f} m | {perception_dt_ms:.1f} ms"
+                )
+            if self._vision_stickers_label is not None:
+                self._vision_stickers_label.text = "Visible Faces (0): Place Rubik's Cube in camera view"
         return estimate
 
     def capture_and_aggregate_scan(self) -> Optional[Dict[str, Any]]:
@@ -1418,7 +1499,10 @@ class HebiIsaacSimulation:
         if was_gizmo_visible:
             self.set_target_gizmo_visibility(False)
         try:
-            rgb, depth = self.realsense_camera.capture_rgbd()
+            if hasattr(self.realsense_camera, "capture_fresh_rgbd"):
+                rgb, depth = self.realsense_camera.capture_fresh_rgbd(timeout_s=0.6)
+            else:
+                rgb, depth = self.realsense_camera.capture_rgbd()
             if rgb is None or depth is None:
                 return None
             estimate = self.cube_pose_estimator.estimate_pose(
