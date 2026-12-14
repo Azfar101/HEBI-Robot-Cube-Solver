@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Zero-kick, Wi-Fi-smooth precision gains for physical X5-4 / X8-16 / X5-9 / X5-4 / X5-1 5-DoF Arm -->
+<group_gains>
+  <control_strategy>4 4 4 4 4</control_strategy>
+  <position>
+    <kp>14 30 16 9 6</kp>
+    <ki>0.2 0.4 0.2 0.1 0</ki>
+    <kd>0 0 0 0 0</kd>
+    <feed_forward>0 0 0 0 0</feed_forward>
+    <dead_zone>0 0 0 0 0</dead_zone>
+    <i_clamp>1.2 2.5 1.2 0.4 0.15</i_clamp>
+    <punch>0 0 0 0 0</punch>
+    <min_target>-inf -inf -inf -inf -inf</min_target>
+    <max_target>inf inf inf inf inf</max_target>
+    <target_lowpass>0.12 0.12 0.12 0.18 0.25</target_lowpass>
+    <min_output>-10 -35 -18 -5 -3.5</min_output>
+    <max_output>10 35 18 5 3.5</max_output>
+    <output_lowpass>0.85 0.85 0.85 0.9 1</output_lowpass>
+    <d_on_error>0 0 0 0 0</d_on_error>
+  </position>
+  <velocity>
+    <kp>0.08 0.1 0.08 0.06 0.08</kp>
+    <ki>0 0 0 0 0</ki>
+    <kd>0 0 0 0 0</kd>
+    <feed_forward>1 1 1 1 1</feed_forward>
+    <dead_zone>0 0 0 0 0</dead_zone>
+    <i_clamp>0.25 0.25 0.25 0.25 0.25</i_clamp>
+    <punch>0 0 0 0 0</punch>
+    <min_target>-1.2 -1.0 -1.2 -2.2 -3.5</min_target>
+    <max_target>1.2 1.0 1.2 2.2 3.5</max_target>
+    <target_lowpass>0.2 0.2 0.2 0.25 0.3</target_lowpass>
+    <min_output>-1 -1 -1 -1 -1</min_output>
+    <max_output>1 1 1 1 1</max_output>
+    <output_lowpass>0.75 0.75 0.75 0.75 0.75</output_lowpass>
+    <d_on_error>0 0 0 0 0</d_on_error>
+  </velocity>
+  <effort>
+    <kp>0.1 0.08 0.1 0.22 0.25</kp>
+    <ki>0 0 0 0 0</ki>
+    <kd>0.0002 0.0002 0.0002 0.0008 0.001</kd>
+    <feed_forward>1 1 1 1 1</feed_forward>
+    <dead_zone>0.05 0.08 0.05 0.03 0.03</dead_zone>
+    <i_clamp>0.25 0.25 0.25 0.25 0.25</i_clamp>
+    <punch>0 0 0 0 0</punch>
+    <min_target>-10 -35 -18 -5 -3.5</min_target>
+    <max_target>10 35 18 5 3.5</max_target>
+    <target_lowpass>0.85 0.85 0.85 0.9 1</target_lowpass>
+    <min_output>-1 -1 -1 -1 -1</min_output>
+    <max_output>1 1 1 1 1</max_output>
+    <output_lowpass>0.9 0.9 0.9 0.9 0.9</output_lowpass>
+    <d_on_error>0 0 0 0 0</d_on_error>
+  </effort>
+</group_gains>

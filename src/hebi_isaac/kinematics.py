@@ -90,6 +90,7 @@ class SafetyCheckResult:
     min_link_z_m: float
     fingertip_z_m: float
     reason: str = "OK"
+    min_camera_clearance_m: float = 999.0
 
 
 class HebiKinematics:
@@ -105,7 +106,16 @@ class HebiKinematics:
         enable_gas_spring_comp: bool = False,
         gas_spring_offset_nm: Optional[Sequence[float]] = None,
     ):
-        self.hrdf_path = Path(hrdf_path) if hrdf_path else DEFAULT_HRDF_PATH
+        cfg_all = load_sim2real_config()
+        if hrdf_path is not None:
+            self.hrdf_path = Path(hrdf_path)
+        else:
+            cfg_hrdf = cfg_all.get("robot", {}).get("hrdf_path")
+            if cfg_hrdf:
+                cand = Path(cfg_hrdf)
+                self.hrdf_path = cand if cand.is_absolute() else (WORKSPACE_ROOT / cand)
+            else:
+                self.hrdf_path = DEFAULT_HRDF_PATH
         self.base_offset = np.asarray(base_offset, dtype=np.float64).copy()
         self.enable_gas_spring_comp = bool(enable_gas_spring_comp)
         self.gas_spring_offset = (
@@ -113,6 +123,23 @@ class HebiKinematics:
             if gas_spring_offset_nm is not None
             else np.array([0.0, -7.0, 0.0, 0.0, 0.0], dtype=np.float64)
         )
+
+        # Calibrated camera keep-out zone (protects physical RealSense & mount from arm contact)
+        scfg = cfg_all.get("safety", {})
+        cam_cfg = cfg_all.get("camera", {})
+        self.enable_camera_keepout: bool = bool(scfg.get("enable_camera_keepout", True))
+        self.min_camera_clearance_m: float = float(scfg.get("min_camera_clearance_m", 0.030))
+        self.camera_keepout_box_min: np.ndarray = np.asarray(
+            scfg.get("camera_keepout_box_min_m", [-0.065, -0.035, -0.180]), dtype=np.float64
+        )
+        self.camera_keepout_box_max: np.ndarray = np.asarray(
+            scfg.get("camera_keepout_box_max_m", [+0.065, +0.035, +0.025]), dtype=np.float64
+        )
+        self.camera_T_world_cam: Optional[np.ndarray] = None
+        self.camera_T_cam_world: Optional[np.ndarray] = None
+        ext = cam_cfg.get("real_extrinsics_T_world_cam")
+        if ext is not None:
+            self.set_camera_extrinsics(np.asarray(ext, dtype=np.float64))
 
         import hebi
 
@@ -398,6 +425,108 @@ class HebiKinematics:
             efforts = efforts + self.gas_spring_offset[: self.dof_count]
         return efforts
 
+    def estimate_downward_force_n(
+        self,
+        joint_positions: np.ndarray,
+        measured_efforts: np.ndarray,
+        tare_efforts: Optional[np.ndarray] = None,
+        damping: float = 0.02,
+    ) -> float:
+        """
+        Estimate downward normal force [N] (`> 0` when pressing DOWN onto the tabletop) from
+        5-DoF joint torques via damped Jacobian pseudoinverse:
+            d_tau = (tau_meas - tau_grav(q)) - tau_tare
+            F_ee  = (J_xyz J_xyz^T + lam^2 I)^-1 (J_xyz @ d_tau)
+            F_down = -F_ee[2]
+        """
+        q = np.asarray(joint_positions[: self.dof_count], dtype=np.float64)
+        tau_m = np.asarray(measured_efforts[: self.dof_count], dtype=np.float64)
+        tau_g = self.get_gravity_compensation_efforts(q)
+        d_tau = tau_m - tau_g
+        if tare_efforts is not None:
+            d_tau = d_tau - np.asarray(tare_efforts[: self.dof_count], dtype=np.float64)
+        J = self.get_jacobian(q)[:3, :]
+        A = J @ J.T + (damping * damping) * np.eye(3, dtype=np.float64)
+        F_ee = np.linalg.solve(A, J @ d_tau)
+        return float(-F_ee[2])
+
+    def set_camera_extrinsics(self, T_world_cam: Optional[np.ndarray]) -> None:
+        """Update the calibrated stationary camera pose used by the arm-to-camera keep-out guard."""
+        if T_world_cam is None:
+            self.camera_T_world_cam = None
+            self.camera_T_cam_world = None
+            return
+        T = np.asarray(T_world_cam, dtype=np.float64).reshape(4, 4)
+        R_cw = T[:3, :3].T
+        T_inv = np.eye(4, dtype=np.float64)
+        T_inv[:3, :3] = R_cw
+        T_inv[:3, 3] = -(R_cw @ T[:3, 3])
+        self.camera_T_world_cam = T.copy()
+        self.camera_T_cam_world = T_inv
+
+    def compute_camera_clearance(
+        self,
+        joint_positions: np.ndarray,
+        frames: Optional[List[np.ndarray]] = None,
+    ) -> Tuple[float, str]:
+        """
+        Compute minimum surface-to-surface clearance [m] between all arm link capsules +
+        gripper jaws and the calibrated RealSense D435i + mount oriented bounding box (OBB).
+        Returns `(min_clearance_m, closest_part_label)`.
+        """
+        if self.camera_T_cam_world is None:
+            return 999.0, "none"
+        if frames is None:
+            frames = self.get_all_link_frames_world(joint_positions)
+
+        R_cw = self.camera_T_cam_world[:3, :3]
+        t_cw = self.camera_T_cam_world[:3, 3]
+        bmin = self.camera_keepout_box_min
+        bmax = self.camera_keepout_box_max
+
+        pts = [f[:3, 3] for f in frames]
+        # Conservative physical capsule radii [m] for each arm segment from shoulder (2) to fingertips
+        seg_radii = {
+            2: (0.036, "upper_arm"),
+            3: (0.034, "elbow"),
+            4: (0.032, "forearm"),
+            5: (0.030, "wrist1"),
+            6: (0.028, "wrist_bracket"),
+            7: (0.028, "wrist2"),
+            8: (0.028, "gripper_base"),
+            9: (0.036, "gripper_jaws"),
+        }
+        min_clear = 999.0
+        closest_part = "none"
+        alphas = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+        for i in range(2, len(pts) - 1):
+            p0, p1 = pts[i], pts[i + 1]
+            r_seg, name = seg_radii.get(i, (0.035, "gripper"))
+            for a in alphas:
+                pw = p0 + a * (p1 - p0)
+                pc = R_cw @ pw + t_cw
+                qc = np.clip(pc, bmin, bmax)
+                d = float(np.linalg.norm(pc - qc)) - r_seg
+                if d < min_clear:
+                    min_clear = d
+                    closest_part = name
+
+        # Also check outer gripper jaw corners around TCP
+        tcp_frame = frames[-1]
+        p_tcp = tcp_frame[:3, 3]
+        r_tcp = tcp_frame[:3, :3]
+        for sy in (-0.042, 0.042):
+            for sz in (-0.045, 0.002):
+                pw = p_tcp + r_tcp @ np.array([0.0, sy, sz], dtype=np.float64)
+                pc = R_cw @ pw + t_cw
+                qc = np.clip(pc, bmin, bmax)
+                d = float(np.linalg.norm(pc - qc)) - 0.014
+                if d < min_clear:
+                    min_clear = d
+                    closest_part = "fingertip"
+
+        return float(min_clear), closest_part
+
     def check_configuration_safety(
         self,
         joint_positions: np.ndarray,
@@ -418,9 +547,10 @@ class HebiKinematics:
             return SafetyCheckResult(False, -1.0, -1.0, "Elbow-up violation (J3 too straight/inverted)")
 
         frames = self.get_all_link_frames_world(q)
-        # Frames 2..8 are shoulder, elbow, wrist1, bracket2, wrist3 actuator housings (approx radius 0.026 m for wrist)
+        # Frames 2..8 are shoulder, elbow, wrist1, bracket2, wrist3 actuator housings.
+        # When the robot base is mounted below an elevated front table (base_offset[2] < table_z - 20 mm),
+        # frame 2 (fixed J2 shoulder housing near X=0) sits BEHIND the front table rather than over it.
         housing_radii = {
-            2: 0.035,
             3: 0.032,
             4: 0.032,
             5: 0.026,
@@ -428,6 +558,10 @@ class HebiKinematics:
             7: 0.024,
             8: 0.024,
         }
+        if len(frames) > 10:
+            housing_radii[9] = 0.024
+        if float(self.base_offset[2]) >= float(table_z_m) - 0.02:
+            housing_radii[2] = 0.035
         min_link_z = 10.0
         for idx, rad in housing_radii.items():
             if idx < len(frames):
@@ -439,13 +573,13 @@ class HebiKinematics:
         tcp_frame = frames[-1]
         p_tcp = tcp_frame[:3, 3]
         r_tcp = tcp_frame[:3, :3]
-        # At gripper_rad in [0..1], fingertip extends +2 mm beyond HRDF TCP along +Z_tcp,
-        # jaw outer width is ~38 mm along +/-Y_tcp, thickness 6 mm along +/-X_tcp
-        half_y = max(0.020, 0.042 - 0.015 * float(gripper_rad))
+        # At gripper_rad >= 0.45 (clamping 57 mm cube), finger inner/outer pads sit near +/-29 mm;
+        # when open (0.02 rad), jaw outer width is ~41 mm along +/-Y_tcp.
+        half_y = 0.029 if float(gripper_rad) >= 0.45 else max(0.029, 0.041 - 0.024 * float(gripper_rad))
         tip_Lowest_z = 10.0
-        for sx in (-0.006, 0.006):
+        for sx in (-0.005, 0.005):
             for sy in (-half_y, half_y):
-                for sz in (-0.035, 0.002):
+                for sz in (-0.028, 0.002):
                     pt_w = p_tcp + r_tcp @ np.array([sx, sy, sz], dtype=np.float64)
                     if float(pt_w[2]) < tip_Lowest_z:
                         tip_Lowest_z = float(pt_w[2])
@@ -465,4 +599,20 @@ class HebiKinematics:
                 tip_Lowest_z,
                 f"Gripper fingertips below table clearance ({tip_Lowest_z * 1000.0:.1f} mm < {floor_limit * 1000.0:.1f} mm)",
             )
-        return SafetyCheckResult(True, min_link_z, tip_Lowest_z, "OK")
+
+        cam_clear = 999.0
+        if self.enable_camera_keepout and self.camera_T_cam_world is not None:
+            cam_clear, closest_part = self.compute_camera_clearance(q, frames=frames)
+            if cam_clear < self.min_camera_clearance_m:
+                return SafetyCheckResult(
+                    False,
+                    min_link_z,
+                    tip_Lowest_z,
+                    (
+                        f"Camera keep-out violated ({closest_part}: {cam_clear * 1000.0:.1f} mm "
+                        f"< {self.min_camera_clearance_m * 1000.0:.0f} mm) — move cube closer to base or park clear"
+                    ),
+                    min_camera_clearance_m=cam_clear,
+                )
+
+        return SafetyCheckResult(True, min_link_z, tip_Lowest_z, "OK", min_camera_clearance_m=cam_clear)

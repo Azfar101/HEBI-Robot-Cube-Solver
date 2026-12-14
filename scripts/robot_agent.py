@@ -110,6 +110,7 @@ class MockRobotBackend:
         self.is_connected: bool = False
         self.mode: ControlBridgeMode = ControlBridgeMode.SIM_ONLY
         self.estop_tripped: bool = False
+        self.hold_gripper_in_teach: bool = False
         self.gas_spring_enabled: bool = bool(rcfg.get("enable_gas_spring_comp", False))
         self.last_status_message: str = "Mock Disconnected (SIM_ONLY)"
 
@@ -179,6 +180,45 @@ class MockRobotBackend:
             return None
         return self._q.copy()
 
+    def get_cached_joint_positions(self) -> Optional[np.ndarray]:
+        if not self.is_connected:
+            return None
+        return self._q.copy()
+
+    def get_cached_joint_efforts(self) -> Optional[np.ndarray]:
+        return None
+
+    def get_real_gripper_position(self, blocking: bool = False) -> Optional[float]:
+        return 0.0 if self.is_connected else None
+
+    def check_cube_grasped(self) -> Tuple[Optional[bool], str]:
+        return None, "mock"
+
+    def set_gripper_calibration(self, open_pos_rad: Optional[float] = None, closed_pos_rad: Optional[float] = None) -> None:
+        return None
+
+    @property
+    def grip_force_n(self) -> float:
+        return float(getattr(self, "_grip_force_n", 32.5))
+
+    def set_grip_force_n(self, force_n: float) -> Tuple[float, float]:
+        f_n = float(np.clip(float(force_n), 8.0, 45.0))
+        self._grip_force_n = f_n
+        return f_n, round(f_n / 5.0, 2)
+
+    def auto_calibrate_gripper_torque(self, open_travel_rad: float = 0.72) -> Dict[str, float]:
+        return {
+            "closed_stop_rad": -0.82,
+            "open_stop_rad": round(-0.82 + open_travel_rad, 4),
+            "real_closed_pos_rad": -0.80,
+            "real_open_pos_rad": round(-0.82 + open_travel_rad, 4),
+            "travel_rad": round(open_travel_rad, 4),
+            "close_peak_nm": 0.8,
+            "open_peak_nm": 0.1,
+            "resting_effort_nm": 0.0,
+            "pos_limit_state": 2,
+        }
+
     def get_real_joint_velocities(self) -> Optional[np.ndarray]:
         if not self.is_connected:
             return None
@@ -219,6 +259,8 @@ class MockRobotBackend:
         qd_des: Optional[np.ndarray],
         gripper_rad: float,
         dt_s: float,
+        extra_downforce_n: float = 0.0,
+        allow_floor_contact: bool = False,
     ) -> Optional[np.ndarray]:
         if not self.is_connected:
             return None
@@ -276,6 +318,14 @@ class RealRobotBackend:
         return self.bridge.estop_tripped
 
     @property
+    def hold_gripper_in_teach(self) -> bool:
+        return bool(self.bridge.hold_gripper_in_teach)
+
+    @hold_gripper_in_teach.setter
+    def hold_gripper_in_teach(self, val: bool) -> None:
+        self.bridge.hold_gripper_in_teach = bool(val)
+
+    @property
     def gas_spring_enabled(self) -> bool:
         return bool(self.kinematics.enable_gas_spring_comp)
 
@@ -309,6 +359,34 @@ class RealRobotBackend:
     def get_real_joint_positions(self) -> Optional[np.ndarray]:
         return self.bridge.get_real_joint_positions()
 
+    def get_cached_joint_positions(self) -> Optional[np.ndarray]:
+        return self.bridge.get_cached_joint_positions()
+
+    def get_cached_joint_efforts(self) -> Optional[np.ndarray]:
+        return self.bridge.get_cached_joint_efforts()
+
+    def get_real_gripper_position(self, blocking: bool = False) -> Optional[float]:
+        return self.bridge.get_real_gripper_position(blocking=blocking)
+
+    def check_cube_grasped(self) -> Tuple[Optional[bool], str]:
+        return self.bridge.check_cube_grasped()
+
+    def set_gripper_calibration(self, open_pos_rad: Optional[float] = None, closed_pos_rad: Optional[float] = None) -> None:
+        if open_pos_rad is not None:
+            self.bridge.real_open_pos_rad = float(open_pos_rad)
+        if closed_pos_rad is not None:
+            self.bridge.real_closed_pos_rad = float(closed_pos_rad)
+
+    @property
+    def grip_force_n(self) -> float:
+        return float(self.bridge.grip_force_n)
+
+    def set_grip_force_n(self, force_n: float) -> Tuple[float, float]:
+        return self.bridge.set_grip_force_n(force_n)
+
+    def auto_calibrate_gripper_torque(self, open_travel_rad: float = 0.72) -> Dict[str, float]:
+        return self.bridge.auto_calibrate_gripper_torque(open_travel_rad=open_travel_rad)
+
     def get_real_joint_velocities(self) -> Optional[np.ndarray]:
         fbk = self.bridge.arm_feedback
         if fbk is None or not self.bridge.is_connected:
@@ -334,6 +412,8 @@ class RealRobotBackend:
         qd_des: Optional[np.ndarray],
         gripper_rad: float,
         dt_s: float,
+        extra_downforce_n: float = 0.0,
+        allow_floor_contact: bool = False,
     ) -> Optional[np.ndarray]:
         self._gripper_effort = self.bridge.sim_gripper_rad_to_real_effort(gripper_rad)
         return self.bridge.step_bridge(
@@ -342,6 +422,8 @@ class RealRobotBackend:
             kinematics=self.kinematics,
             sim_target_velocities=qd_des,
             dt_s=dt_s,
+            extra_downforce_n=extra_downforce_n,
+            allow_floor_contact=allow_floor_contact,
         )
 
 

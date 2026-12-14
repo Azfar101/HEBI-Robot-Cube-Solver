@@ -65,12 +65,18 @@ exec docker run --rm -it \
   --name hebi-real-solver \
   --net=host \
   --privileged \
+  -e OPENBLAS_NUM_THREADS=1 \
+  -e OMP_NUM_THREADS=1 \
+  -e MKL_NUM_THREADS=1 \
+  -e NUMEXPR_NUM_THREADS=1 \
   -v /dev/bus/usb:/dev/bus/usb \
   -v "${REPO_ROOT}/config:/app/config" \
+  -v "${REPO_ROOT}/assets:/app/assets:ro" \
   -v "${REPO_ROOT}/scripts:/app/scripts" \
   -v "${REPO_ROOT}/src/hebi_isaac/kinematics.py:/app/src/hebi_isaac/kinematics.py" \
   -v "${REPO_ROOT}/src/hebi_isaac/real_hardware.py:/app/src/hebi_isaac/real_hardware.py" \
   -v "${REPO_ROOT}/src/hebi_isaac/realsense_camera.py:/app/src/hebi_isaac/realsense_camera.py" \
+  -v "${REPO_ROOT}/src/hebi_isaac/hand_eye_calibration.py:/app/src/hebi_isaac/hand_eye_calibration.py" \
   -v "${REPO_ROOT}/src/hebi_isaac/cube_pose_estimator.py:/app/src/hebi_isaac/cube_pose_estimator.py" \
   -v "${REPO_ROOT}/src/hebi_isaac/manipulator.py:/app/src/hebi_isaac/manipulator.py" \
   -v "${REPO_ROOT}/src/hebi_isaac/remote_protocol.py:/app/src/hebi_isaac/remote_protocol.py" \

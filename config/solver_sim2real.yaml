@@ -1,69 +1,123 @@
-# ==============================================================================
-# HEBI A-2085-05G Rubik's Cube Solver — Sim-to-Real Calibration & Safety Config
-# ==============================================================================
-# Edit this file when transferring from NVIDIA Isaac Sim to the physical setup
-# to calibrate tabletop height, workspace coordinates, gripper efforts, and
-# Intel RealSense D435 camera extrinsics without modifying solver source code.
-
 robot:
-  family: "Arm"
-  joint_names: ["J1_base", "J2_shoulder", "J3_elbow", "J4_wrist1", "J6_wrist3"]
-  gripper_name: "gripperSpool"
-  hrdf_path: "config/hrdf/A-2085-05G.hrdf"
-  arm_gains_xml: "config/gains/A-2085-05.xml"
-  gripper_gains_xml: "config/gains/A-2080-01.xml"
-  base_offset_xyz: [0.0, 0.0, 0.020]   # [m] Height of base_link above tabletop Z=0
+  family: Arm
+  joint_names:
+  - J1_base
+  - J2_shoulder
+  - J3_elbow
+  - J4_wrist1
+  - J6_wrist3
+  gripper_name: gripperSpool
+  hrdf_path: config/hrdf/A-2085-05G-spacer28mm.hrdf
+  arm_gains_xml: config/gains/A-2085-05-smooth.xml
+  gripper_gains_xml: config/gains/A-2080-01.xml
+  base_offset_xyz:
+  - 0.0
+  - 0.0
+  - -0.20121
   feedback_frequency_hz: 100.0
-  command_lifetime_ms: 250
-  enable_gas_spring_comp: false        # Set true if physical shoulder has -7 Nm gas spring
-  gas_spring_offset_nm: [0.0, -7.0, 0.0, 0.0, 0.0]
-
+  command_lifetime_ms: 400
+  enable_gas_spring_comp: false
+  gas_spring_offset_nm:
+  - 0.0
+  - -7.0
+  - 0.0
+  - 0.0
+  - 0.0
 safety:
-  # Conservative hardware motion bounds (well below X8-16 2.094 rad/s limit)
-  max_joint_vel_rad_s: [1.80, 1.40, 1.80, 2.80, 3.20]
-  max_joint_acc_rad_s2: [5.0, 4.0, 5.0, 8.0, 10.0]
-  min_elbow_angle_rad: 0.25            # Enforces elbow-up posture at all times
-  min_link_table_clearance_m: 0.006    # Minimum height of arm links/fingertips above table
-  max_following_error_rad: 0.38        # Soft E-Stop threshold on |q_cmd - q_measured|
+  max_joint_vel_rad_s:
+  - 0.9
+  - 0.7
+  - 0.9
+  - 1.8
+  - 3.2
+  max_joint_acc_rad_s2:
+  - 1.8
+  - 1.4
+  - 1.8
+  - 4.0
+  - 7.0
+  min_elbow_angle_rad: 0.25
+  min_link_table_clearance_m: 0.006
+  enable_camera_keepout: true
+  min_camera_clearance_m: 0.03
+  camera_keepout_box_min_m:
+  - -0.065
+  - -0.035
+  - -0.18
+  camera_keepout_box_max_m:
+  - 0.065
+  - 0.035
+  - 0.025
+  max_following_error_rad: 0.38
   following_error_trip_time_s: 0.35
-
 gripper:
-  # Simulation joint targets [rad] (0.0 = wide open 82.3 mm, 0.474 = exact 57.0 mm contact, 1.05 = closed 10.9 mm)
-  open_rad: 0.02                       # ~81.6 mm jaw gap (> 80.6 mm 45-deg cube diagonal!)
-  grasp_full_rad: 0.53                 # Compliant ~26 N clamp on 57 mm cube (zero crushing/clipping)
-  grasp_layer_rad: 0.53                # Compliant ~26 N clamp on upper 2 layers (U + E)
-  # Physical HEBI X5Parallel spool actuator efforts [Nm]
-  # (+effort opens jaws, -effort closes jaws per official A-2085-05G.cfg.yaml)
+  open_rad: 0.02
+  grasp_full_rad: 0.53
+  grasp_layer_rad: 0.53
   real_open_effort_nm: 1.0
   real_close_effort_nm: -5.0
-
+  grip_force_n: 40.0
+  real_closed_pos_rad: -0.7925
+  real_open_pos_rad: -0.46
 workspace:
-  table_surface_z_m: 0.0               # [m] Tabletop surface height in World frame
-  nominal_cube_xy_m: [0.38, 0.00]      # [m] Ideal workspace manipulation sweet-spot
-  observe_clear_joints_rad: [0.55, 1.45, 1.55, -0.20, 0.0]  # High +Y park posture outside camera cone
-  cube_size_m: 0.057                   # [m] Standard 57 mm competition Rubik's Cube
-  # Calibrated HRDF TCP heights above table_surface_z_m:
+  table_surface_z_m: 0.0
+  nominal_cube_xy_m:
+  - 0.38
+  - 0.0
+  observe_clear_joints_rad:
+  - 0.25
+  - 2.0
+  - 1.6
+  - -0.4
+  - 0.0
+  home_joints_rad:
+  - 0.2897
+  - 1.3908
+  - 1.0468
+  - -0.3439
+  - 0.0
+  cube_size_m: 0.057
   hover_z_m: 0.105
-  full_grasp_z_m: 0.015                # Fingertips at +13.8 mm (safe above table, full cube grip)
-  layer_grasp_z_m: 0.0268              # Fingertips at +25.6 mm (clamps U+E only, 6.6 mm clear above D!)
-  lift_z_m: 0.090
-  tilt_cube_center_z_m: 0.0398         # Gentle 0.5 mm preload below exact 40.31 mm -45 deg bottom-edge height
-  overtwist_deg: 6.0                   # Slight over-rotation past 90 deg to seat speedcube detents
-
+  full_grasp_z_m: 0.015
+  layer_grasp_z_m: 0.04
+  lift_z_m: 0.09
+  tilt_cube_center_z_m: 0.0398
+  twist_tilt_deg: 50.0
+  twist_target_downforce_n: 1.5
+  overtwist_deg: 6.0
 camera:
   width: 640
   height: 480
   fps: 30
-  sim_camera_pos_xyz_m: [0.59, -0.21, 0.3255]
-  sim_look_at_xyz_m: [0.38, 0.00, 0.0285]
-  # Optional calibrated extrinsics override for real Intel RealSense D435 (4x4 T_world_cam_opencv)
-  real_extrinsics_T_world_cam: null
-
+  sim_camera_pos_xyz_m:
+  - 0.59
+  - -0.21
+  - 0.3255
+  sim_look_at_xyz_m:
+  - 0.38
+  - 0.0
+  - 0.0285
+  real_extrinsics_T_world_cam:
+  - - -0.0179543
+    - 0.8104106
+    - -0.5855872
+    - 0.6490252
+  - - 0.997585
+    - 0.0538232
+    - 0.0439013
+    - -0.0008375
+  - - 0.0670963
+    - -0.5833848
+    - -0.8094197
+    - 0.3836768
+  - - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
 remote:
-  # Optional default Ubuntu laptop host (or pass via CLI: --remote-host 192.168.50.127)
   host: null
   port: 8765
-  camera_stream_fps: 5.0               # Weak-Wi-Fi friendly preview rate (fresh snapshots sent on demand)
-  jpeg_quality: 85                     # RGB JPEG quality (30..98); depth is always lossless 1 mm zlib
-  link_timeout_s: 0.75                 # Hold pose at zero velocity if Wi-Fi stalls > 0.75 s
-  link_estop_s: 2.0                    # Trip compliant Soft E-Stop if Wi-Fi drops > 2.0 s
+  camera_stream_fps: 5.0
+  jpeg_quality: 85
+  link_timeout_s: 0.75
+  link_estop_s: 2.0

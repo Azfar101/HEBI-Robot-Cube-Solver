@@ -171,12 +171,18 @@ def classify_sticker_color(rgb_val: np.ndarray) -> str:
         else:
             hue_deg = 60.0 * (((r - g) / chroma) + 4.0)
 
-        # Red: hue near 0/360 deg (scale-invariant across bright top and shaded side faces)
-        if hue_deg >= 335.0 or hue_deg <= 15.5:
-            return "Red"
-        # Yellow: high G/R ratio (both RTX gamma-mapped Yellow and physical yellow stickers)
-        if hue_deg >= 45.5 or (g / max(r, 1.0)) >= 0.85:
+        # Yellow: high G/R ratio or bounded yellow hue [44..85 deg]
+        if (44.0 <= hue_deg <= 85.0) or (g / max(r, 1.0)) >= 0.84:
             return "Yellow"
+        # Standard Orange: clearly orange hue [14.5..44 deg]
+        if 14.5 <= hue_deg < 44.0:
+            return "Orange"
+        # Fluorescent physical Orange stickers (hue 7.5..14.5 deg, brighter R & cleaner G > B than dark crimson Red)
+        if 7.5 <= hue_deg < 14.5 and r >= 145.0 and g >= 24.0 and (g - b) >= 16.0:
+            return "Orange"
+        # Red: deep crimson hue near 0/360 deg
+        if hue_deg >= 335.0 or hue_deg < 14.5:
+            return "Red"
         return "Orange"
 
     return "Unknown"
@@ -999,10 +1005,16 @@ class CubeStateAggregator:
 
         def _shading_invariant_lab_feat(rgb_patch: np.ndarray) -> np.ndarray:
             arr = np.asarray(rgb_patch, dtype=np.float64)
+            lab_raw = rgb_to_lab_single(arr)
+            # Blend raw CIE Lab (preserves bright fluorescent Orange vs dark crimson Red L* gap!)
+            # with gently normalized Lab so shaded side faces still match their center prototype.
             peak = max(float(np.max(arr)), 1.0)
-            rgb_norm = np.clip(arr * (235.0 / peak), 0.0, 255.0)
-            lab = rgb_to_lab_single(rgb_norm)
-            return np.array([0.45 * lab[0], lab[1], lab[2]], dtype=np.float64)
+            scale = float(np.clip(220.0 / peak, 0.85, 1.45))
+            lab_mild = rgb_to_lab_single(np.clip(arr * scale, 0.0, 255.0))
+            return np.array(
+                [0.65 * lab_raw[0], 0.55 * lab_raw[1] + 0.45 * lab_mild[1], 0.55 * lab_raw[2] + 0.45 * lab_mild[2]],
+                dtype=np.float64,
+            )
 
         center_labs: Dict[str, np.ndarray] = {}
         for f in CANONICAL_FACE_ORDER:

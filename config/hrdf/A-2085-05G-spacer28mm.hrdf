@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- HEBI A-2085-05G (5-DoF X-Series Arm with X5Parallel Gripper + 28 mm Wrist-to-Gripper Mount Spacer) -->
+<robot version="1.6.0">
+  <actuator type="X8-9"/>
+  <bracket type="X5HeavyRightOutside"/>
+  <actuator type="X8-16"/>
+  <!-- Mass offset to account for mounted gripper actuator -->
+  <link type="X5" extension="0.325" twist="pi" mass_offset="0.5"/>
+  <actuator type="X8-9"/>
+  <link type="X5" extension="0.325" twist="pi"/>
+  <actuator type="X5-1"/>
+  <bracket type="X5LightRight"/>
+  <actuator type="X5-1"/>
+  <!-- Physical 28 mm mount spacer between X5-1 wrist output and X5Parallel gripper base -->
+  <rigid-body mass="0.05" com_trans="0 0 0.014" output_trans="0 0 0.028"/>
+  <end-effector type="X5Parallel"/>
+</robot>

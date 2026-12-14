@@ -82,6 +82,16 @@ class ManipSegment:
     roll_gamma_deg: float = 0.0
     pause_for_camera: bool = False
     trigger_vision_refresh: bool = False
+    verify_grasp_at_end: bool = False
+    require_cube_held: bool = False
+    resets_grasp_retries: bool = False
+    fast_transit: bool = False
+    tare_floor_force: bool = False
+    adaptive_floor_touchdown: bool = False
+    adaptive_floor_hold: bool = False
+    verify_twist_torque: bool = False
+    overtwist_peak_deg: float = 0.0
+    smart_skip_if_vision_ok: bool = False
 
 
 def _wrap_deg_180(angle_deg: float) -> float:
@@ -142,6 +152,8 @@ class RubiksManipulator:
         self.z_layer_grasp: float = self.table_z + float(ws.get("layer_grasp_z_m", 0.0268))
         self.z_lift: float = self.table_z + float(ws.get("lift_z_m", 0.095))
         self.z_tilt_cube: float = self.table_z + float(ws.get("tilt_cube_center_z_m", 0.0398))
+        self.twist_tilt_deg: float = float(ws.get("twist_tilt_deg", 50.0))
+        self.twist_target_downforce_n: float = float(ws.get("twist_target_downforce_n", 4.5))
         self.overtwist_deg: float = float(ws.get("overtwist_deg", 6.0))
 
         self.grip_open_rad: float = float(grip_cfg.get("open_rad", 0.02))
@@ -149,7 +161,11 @@ class RubiksManipulator:
         self.grip_layer_rad: float = float(grip_cfg.get("grasp_layer_rad", 0.53))
 
         vel_lim = safety_cfg.get("max_joint_vel_rad_s", SAFE_VEL_LIMITS.tolist())
+        acc_lim = safety_cfg.get("max_joint_acc_rad_s2", [0.9, 0.7, 0.9, 1.5, 2.0])
         self.safe_vel_limits = np.asarray(vel_lim, dtype=np.float64)
+        self.safe_acc_limits = np.asarray(acc_lim, dtype=np.float64)
+        obs_cfg = ws.get("observe_clear_joints_rad", OBSERVE_CLEAR_JOINTS.tolist())
+        self.observe_clear_joints = np.asarray(obs_cfg[:5], dtype=np.float64)
         self.min_table_clearance: float = float(safety_cfg.get("min_link_table_clearance_m", 0.005))
 
         # Execution queue & active segment interpolation state
@@ -166,10 +182,30 @@ class RubiksManipulator:
 
         # High-level task queues (closed-loop multi-step scan & solve)
         self.solve_queue: List[str] = []
+        self._active_solve_move: Optional[str] = None
         self._pending_realign_face: Optional[str] = None
+        self._pending_flip_face: Optional[str] = None
+        self._retry_single_action: Optional[ManipulationAction] = None
         self._scan_mode_active: bool = False
         self._scan_attempts: int = 0
+        self._scan_stalled_flips: int = 0
+        self._last_scan_top_face: Optional[str] = None
+        self._last_scan_face_count: int = 0
         self._solve_after_scan: bool = False
+
+        # Adaptive closed-loop grasp verification, slip recovery & torque-sensed floor press
+        self._max_grasp_retries: int = 3
+        self._grasp_retry_count: int = 0
+        self._slip_accum_s: float = 0.0
+        self._floor_force_tare_tau: Optional[np.ndarray] = None
+        self._floor_tare_samples: List[np.ndarray] = []
+        self._adaptive_twist_z_offset: float = 0.0
+        self._twist_force_ema_n: float = 0.0
+        self._twist_touchdown_accum_s: float = 0.0
+        self._twist_peak_j5_nm: float = 0.0
+        self._twist_force_boost_n: float = 0.0
+        self.active_downforce_n: float = 0.0
+        self.last_adaptive_event: str = "Ready (Adaptive Closed-Loop Active)"
 
         # Estimated world cube pose (continuously updated from RealSense camera!)
         self.tracked_cube_pos: np.ndarray = np.array(
@@ -186,6 +222,8 @@ class RubiksManipulator:
             bool(self._segments)
             or bool(self.solve_queue)
             or self._pending_realign_face is not None
+            or self._pending_flip_face is not None
+            or self._retry_single_action is not None
             or self._scan_mode_active
         )
 
@@ -193,12 +231,31 @@ class RubiksManipulator:
     def is_paused_for_camera(self) -> bool:
         return bool(self._segments) and bool(self._segments[0].pause_for_camera)
 
+    @property
+    def is_in_floor_press(self) -> bool:
+        return bool(self._segments) and bool(
+            self._segments[0].adaptive_floor_touchdown or self._segments[0].adaptive_floor_hold
+        )
+
     def cancel_all(self) -> None:
         self._segments.clear()
         self.solve_queue.clear()
+        self._active_solve_move = None
         self._pending_realign_face = None
+        self._pending_flip_face = None
+        self._retry_single_action = None
         self._scan_mode_active = False
         self._solve_after_scan = False
+        self._grasp_retry_count = 0
+        self._slip_accum_s = 0.0
+        self._floor_force_tare_tau = None
+        self._floor_tare_samples.clear()
+        self._adaptive_twist_z_offset = 0.0
+        self._twist_force_ema_n = 0.0
+        self._twist_touchdown_accum_s = 0.0
+        self._twist_peak_j5_nm = 0.0
+        self._twist_force_boost_n = 0.0
+        self.active_downforce_n = 0.0
         self.active_action = ManipulationAction.NONE
         self.status_text = "Idle"
 
@@ -243,13 +300,20 @@ class RubiksManipulator:
     # ------------------------------------------------------------------
     # Segment Builders for Pure-Physics Primitives
     # ------------------------------------------------------------------
-    def _append_observe_clear(self, pause_s: float = 0.35, label: str = "Observe Clear") -> None:
+    def _append_observe_clear(
+        self,
+        pause_s: float = 0.35,
+        label: str = "Observe Clear",
+        allow_smart_skip: bool = False,
+    ) -> None:
         self._segments.append(
             ManipSegment(
                 label=label,
-                duration_s=0.65,
+                duration_s=0.80,
                 gripper_rad=self.grip_open_rad,
-                target_joints=OBSERVE_CLEAR_JOINTS.copy(),
+                target_joints=self.observe_clear_joints.copy(),
+                fast_transit=True,
+                smart_skip_if_vision_ok=bool(allow_smart_skip),
             )
         )
         if pause_s > 0.0:
@@ -258,11 +322,22 @@ class RubiksManipulator:
                     label=f"{label} (Scan Sync)",
                     duration_s=pause_s,
                     gripper_rad=self.grip_open_rad,
-                    target_joints=OBSERVE_CLEAR_JOINTS.copy(),
+                    target_joints=self.observe_clear_joints.copy(),
                     pause_for_camera=True,
                     trigger_vision_refresh=True,
                 )
             )
+
+    def _is_vision_estimate_clean(self, est: Optional[CubePoseEstimate], min_faces: int = 1) -> bool:
+        """True when RealSense clearly sees the cube (unoccluded by the arm) with sane tabletop Z."""
+        if est is None:
+            return False
+        z_rel = float(est.position[2]) - self.table_z
+        return (
+            float(est.confidence) >= 0.85
+            and len(est.visible_faces) >= int(min_faces)
+            and 0.018 <= z_rel <= 0.040
+        )
 
     def _build_align_and_yaw_segments(
         self,
@@ -292,14 +367,14 @@ class RubiksManipulator:
             gamma_place = _wrap_deg_180(-float(extra_world_yaw_deg))
 
         segs = [
-            ManipSegment("Align: Hover Src", 0.55, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp),
-            ManipSegment("Align: Descend", 0.45, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_full_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp),
-            ManipSegment("Align: Clamp", 0.30, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_full_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp),
-            ManipSegment("Align: Lift Vertical", 0.45, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_lift]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp),
-            ManipSegment("Align: Turn In Air", 0.60, self.grip_full_rad, target_pos=np.array([dx, dy, self.z_lift]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place),
-            ManipSegment("Align: Place", 0.48, self.grip_full_rad, target_pos=np.array([dx, dy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place),
-            ManipSegment("Align: Release", 0.28, self.grip_open_rad, target_pos=np.array([dx, dy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place),
-            ManipSegment("Align: Lift Clear", 0.42, self.grip_open_rad, target_pos=np.array([dx, dy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place),
+            ManipSegment("Align: Hover Src", 0.50, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp, fast_transit=True),
+            ManipSegment("Align: Descend", 0.50, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_full_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp),
+            ManipSegment("Align: Clamp", 0.55, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_full_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp, verify_grasp_at_end=True),
+            ManipSegment("Align: Lift Vertical", 0.50, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_lift]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp, require_cube_held=True),
+            ManipSegment("Align: Turn In Air", 0.65, self.grip_full_rad, target_pos=np.array([dx, dy, self.z_lift]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place, require_cube_held=True),
+            ManipSegment("Align: Place", 0.52, self.grip_full_rad, target_pos=np.array([dx, dy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place, require_cube_held=True),
+            ManipSegment("Align: Release", 0.35, self.grip_open_rad, target_pos=np.array([dx, dy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place, resets_grasp_retries=True),
+            ManipSegment("Align: Lift Clear", 0.40, self.grip_open_rad, target_pos=np.array([dx, dy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place, fast_transit=True),
         ]
 
         # Update dead-reckoned pose until next camera refresh
@@ -328,9 +403,10 @@ class RubiksManipulator:
         yaw_err_deg = self._compute_cube_radial_yaw_error_deg(cx, cy)
         extra_yaw = _wrap_deg_180(q1_src_deg - theta_face_deg + yaw_err_deg)
 
-        # Pre-align cube so target_side_face points squarely along +r_hat:
+        # Pre-align cube so target_side_face points squarely along +r_hat.
+        # Execute Align FIRST, then re-verify with camera before descending for Flip +45!
         xy_drift = math.hypot(cx - dx, cy - dy)
-        if abs(extra_yaw) > 3.0 or xy_drift > 0.012:
+        if abs(extra_yaw) > 4.0 or xy_drift > 0.015:
             segs.extend(
                 self._build_align_and_yaw_segments(
                     np.array([cx, cy]),
@@ -339,9 +415,10 @@ class RubiksManipulator:
                     align_to_world_axes=False,
                 )
             )
-            cx, cy = float(self.tracked_cube_pos[0]), float(self.tracked_cube_pos[1])
+            self._pending_flip_face = target_side_face
+            return segs
 
-        q1_dst_rad = self.kinematics.compute_radial_plane_angle(np.array([dx, dy, self.table_z + 0.0285]))
+        q1_dst_rad = self.kinematics.compute_radial_plane_angle(np.array([cx, cy, self.table_z + 0.0285]))
         approach_beta = 45.0
         flip_beta = -45.0
 
@@ -351,24 +428,25 @@ class RubiksManipulator:
         rot_flip, _ = self.kinematics.build_5dof_rotation(q1_dst_rad, flip_beta, 0.0)
         z_tcp_flip = rot_flip[:, 2]
 
-        p_cube_center = np.array([dx, dy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
+        p_cube_center = np.array([cx, cy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
+        p_place_center = np.array([dx, dy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
         p_tcp_grasp = p_cube_center + np.array([0.0, 0.0, 0.002], dtype=np.float64)
         p_tcp_app_hover = p_tcp_grasp - 0.080 * z_tcp_app
         p_tcp_lift = p_tcp_grasp + np.array([0.0, 0.0, 0.045], dtype=np.float64)
-        p_tcp_place = p_cube_center + np.array([0.0, 0.0, 0.002], dtype=np.float64)
+        p_tcp_place = p_place_center + np.array([0.0, 0.0, 0.002], dtype=np.float64)
         p_tcp_pre_place = p_tcp_place - 0.035 * z_tcp_flip + np.array([0.0, 0.0, 0.035], dtype=np.float64)
         p_tcp_retract = p_tcp_place - 0.048 * z_tcp_flip + np.array([0.0, 0.0, 0.025], dtype=np.float64)
 
         segs.extend(
             [
-                ManipSegment(f"Flip->{target_side_face}: Hover +45", 0.50, self.grip_open_rad, target_pos=p_tcp_app_hover, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
-                ManipSegment(f"Flip->{target_side_face}: Descend +45", 0.40, self.grip_open_rad, target_pos=p_tcp_grasp, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
-                ManipSegment(f"Flip->{target_side_face}: Clamp +45", 0.30, self.grip_full_rad, target_pos=p_tcp_grasp, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
-                ManipSegment(f"Flip->{target_side_face}: Lift +45", 0.40, self.grip_full_rad, target_pos=p_tcp_lift, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
-                ManipSegment(f"Flip->{target_side_face}: Rotate 90 Air", 0.65, self.grip_full_rad, target_pos=p_tcp_pre_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
-                ManipSegment(f"Flip->{target_side_face}: Place -45", 0.45, self.grip_full_rad, target_pos=p_tcp_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
-                ManipSegment(f"Flip->{target_side_face}: Release -45", 0.28, self.grip_open_rad, target_pos=p_tcp_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
-                ManipSegment(f"Flip->{target_side_face}: Retract Up", 0.42, self.grip_open_rad, target_pos=p_tcp_retract, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Hover +45", 0.55, self.grip_open_rad, target_pos=p_tcp_app_hover, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Descend +45", 0.48, self.grip_open_rad, target_pos=p_tcp_grasp, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
+                ManipSegment(f"Flip->{target_side_face}: Clamp +45", 0.55, self.grip_full_rad, target_pos=p_tcp_grasp, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0, verify_grasp_at_end=True),
+                ManipSegment(f"Flip->{target_side_face}: Lift +45", 0.48, self.grip_full_rad, target_pos=p_tcp_lift, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0, require_cube_held=True),
+                ManipSegment(f"Flip->{target_side_face}: Rotate 90 Air", 0.72, self.grip_full_rad, target_pos=p_tcp_pre_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0, require_cube_held=True),
+                ManipSegment(f"Flip->{target_side_face}: Place -45", 0.52, self.grip_full_rad, target_pos=p_tcp_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0, require_cube_held=True),
+                ManipSegment(f"Flip->{target_side_face}: Release -45", 0.35, self.grip_open_rad, target_pos=p_tcp_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0, resets_grasp_retries=True),
+                ManipSegment(f"Flip->{target_side_face}: Retract Up", 0.45, self.grip_open_rad, target_pos=p_tcp_retract, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0),
                 ManipSegment(f"Flip->{target_side_face}: Clear", 0.45, self.grip_open_rad, target_pos=np.array([dx, dy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=0.0),
             ]
         )
@@ -427,64 +505,82 @@ class RubiksManipulator:
 
         # Universal WCA floor-twist sign (verified against kociemba.solve & PhysX):
         # CW (`X`) -> delta_gamma = -90 deg; CCW (`X'`) -> +90 deg; Double (`X2`) -> -180 deg
+        # Grip FRONT & BACK faces (`gamma_start = +/-90 deg`) along the tilt plane so the jaws
+        # mechanically brace the cube against slipping while pressing down onto the table!
         clean = move_token.strip().upper()
         is_double = clean.endswith("2")
         if clean.endswith("'") or clean.endswith("P"):
-            gamma_nom = 90.0
-            gamma_over = 90.0 + self.overtwist_deg
+            delta_gamma = 90.0
+            gamma_start = -90.0
+            gamma_end = 0.0
+            over_peak = self.overtwist_deg
         elif is_double:
-            gamma_nom = -180.0
-            gamma_over = -180.0 - (self.overtwist_deg + 4.5)
+            delta_gamma = -180.0
+            gamma_start = 90.0
+            gamma_end = -90.0
+            over_peak = -(self.overtwist_deg + 4.5)
         else:
-            gamma_nom = -90.0
-            gamma_over = -90.0 - self.overtwist_deg
+            delta_gamma = -90.0
+            gamma_start = 90.0
+            gamma_end = 0.0
+            over_peak = -self.overtwist_deg
 
-        rot_tilt, _ = self.kinematics.build_5dof_rotation(q1_rad, -45.0, 0.0)
+        tilt_beta = -abs(float(np.clip(self.twist_tilt_deg, 30.0, 65.0)))
+        th_rad = math.radians(abs(tilt_beta))
+        z_tilt_center = self.table_z + 0.5 * self.cube_size * (math.cos(th_rad) + math.sin(th_rad)) - 0.0005
+
+        rot_tilt, _ = self.kinematics.build_5dof_rotation(q1_rad, tilt_beta, 0.0)
         z_tcp_tilt = rot_tilt[:, 2]
         tcp_layer_z_offset = 0.5 * self.cube_size - (self.z_layer_grasp - self.table_z)
-        p_lift_ue = np.array([cx, cy, self.table_z + 0.065], dtype=np.float64)
-        p_pre_tilt_tcp = np.array([cx, cy, self.table_z + 0.053], dtype=np.float64) + tcp_layer_z_offset * z_tcp_tilt
-        p_tilt_tcp = np.array([cx, cy, self.z_tilt_cube], dtype=np.float64) + tcp_layer_z_offset * z_tcp_tilt
+        p_lift_ue = np.array([cx, cy, self.table_z + 0.068], dtype=np.float64)
+        p_pre_tilt_tcp = np.array([cx, cy, z_tilt_center + 0.012], dtype=np.float64) + tcp_layer_z_offset * z_tcp_tilt
+        p_tilt_tcp = np.array([cx, cy, z_tilt_center], dtype=np.float64) + tcp_layer_z_offset * z_tcp_tilt
+        # Adaptive touchdown descends smoothly from +12 mm down to -28 mm relative to nominal until F_down >= touch_thresh!
+        p_touchdown_limit = p_tilt_tcp - np.array([0.0, 0.0, 0.028], dtype=np.float64)
 
         segs.extend(
             [
-                ManipSegment(f"Twist {clean}: Hover", 0.50, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=0.0),
-                ManipSegment(f"Twist {clean}: Descend U+E", 0.45, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_layer_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=0.0),
-                ManipSegment(f"Twist {clean}: Clamp U+E", 0.30, self.grip_layer_rad, target_pos=np.array([cx, cy, self.z_layer_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=0.0),
-                ManipSegment(f"Twist {clean}: Lift Clear", 0.40, self.grip_layer_rad, target_pos=p_lift_ue, pitch_beta_deg=0.0, roll_gamma_deg=0.0),
-                ManipSegment(f"Twist {clean}: Tilt -45 Air", 0.45, self.grip_layer_rad, target_pos=p_pre_tilt_tcp, pitch_beta_deg=-45.0, roll_gamma_deg=0.0),
-                ManipSegment(f"Twist {clean}: Lock -45 Edge", 0.35, self.grip_layer_rad, target_pos=p_tilt_tcp, pitch_beta_deg=-45.0, roll_gamma_deg=0.0),
+                ManipSegment(f"Twist {clean}: Hover (Front/Back)", 0.50, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_start, fast_transit=True),
+                ManipSegment(f"Twist {clean}: Descend U+E", 0.50, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_layer_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_start),
+                ManipSegment(f"Twist {clean}: Clamp Front/Back", 0.55, self.grip_layer_rad, target_pos=np.array([cx, cy, self.z_layer_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_start, verify_grasp_at_end=True),
+                ManipSegment(f"Twist {clean}: Lift Clear", 0.45, self.grip_layer_rad, target_pos=p_lift_ue, pitch_beta_deg=0.0, roll_gamma_deg=gamma_start, require_cube_held=True),
+                ManipSegment(f"Twist {clean}: Tilt {tilt_beta:.0f} Air", 0.65, self.grip_layer_rad, target_pos=p_pre_tilt_tcp, pitch_beta_deg=tilt_beta, roll_gamma_deg=gamma_start, require_cube_held=True),
+                ManipSegment(f"Twist {clean}: Tare Force (Still)", 0.25, self.grip_layer_rad, target_pos=p_pre_tilt_tcp, pitch_beta_deg=tilt_beta, roll_gamma_deg=gamma_start, require_cube_held=True, tare_floor_force=True),
+                ManipSegment(f"Twist {clean}: Force Press {tilt_beta:.0f}", 1.80, self.grip_layer_rad, target_pos=p_touchdown_limit, pitch_beta_deg=tilt_beta, roll_gamma_deg=gamma_start, require_cube_held=True, adaptive_floor_touchdown=True),
             ]
         )
 
-        if is_double:
-            segs.append(
-                ManipSegment(
-                    f"Twist {clean}: Turn {gamma_over:+.1f}",
-                    1.35,
-                    self.grip_layer_rad,
-                    target_pos=p_tilt_tcp,
-                    pitch_beta_deg=-45.0,
-                    roll_gamma_deg=gamma_over,
-                )
+        segs.append(
+            ManipSegment(
+                f"Twist {clean}: Fluid Turn {delta_gamma:+.0f}",
+                1.25 if is_double else 0.85,
+                self.grip_layer_rad,
+                target_pos=p_tilt_tcp,
+                pitch_beta_deg=tilt_beta,
+                roll_gamma_deg=gamma_end,
+                require_cube_held=True,
+                adaptive_floor_hold=True,
+                verify_twist_torque=True,
+                overtwist_peak_deg=over_peak,
             )
-        else:
-            segs.append(ManipSegment(f"Twist {clean}: Turn {gamma_over:+.1f}", 0.85, self.grip_layer_rad, target_pos=p_tilt_tcp, pitch_beta_deg=-45.0, roll_gamma_deg=gamma_over))
+        )
 
         segs.extend(
             [
-                ManipSegment(f"Twist {clean}: Seat Detent", 0.25, self.grip_layer_rad, target_pos=p_tilt_tcp, pitch_beta_deg=-45.0, roll_gamma_deg=gamma_nom),
-                ManipSegment(f"Twist {clean}: Lift & Untilt", 0.45, self.grip_layer_rad, target_pos=p_lift_ue, pitch_beta_deg=0.0, roll_gamma_deg=gamma_nom),
-                ManipSegment(f"Twist {clean}: Set Flat", 0.45, self.grip_layer_rad, target_pos=np.array([cx, cy, self.z_layer_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_nom),
-                ManipSegment(f"Twist {clean}: Release", 0.40, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_layer_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_nom),
-                ManipSegment(f"Twist {clean}: Lift Clear", 0.40, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_nom),
-                ManipSegment(f"Twist {clean}: Rewind J6", 0.35, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=0.0),
+                ManipSegment(f"Twist {clean}: Lift & Untilt", 0.45, self.grip_layer_rad, target_pos=p_lift_ue, pitch_beta_deg=0.0, roll_gamma_deg=gamma_end, require_cube_held=True),
+                ManipSegment(f"Twist {clean}: Set Flat", 0.45, self.grip_layer_rad, target_pos=np.array([cx, cy, self.z_layer_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_end, require_cube_held=True),
+                ManipSegment(f"Twist {clean}: Release", 0.35, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_layer_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_end, resets_grasp_retries=True),
+                ManipSegment(f"Twist {clean}: Lift Clear", 0.38, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_end, fast_transit=True),
             ]
         )
+        if abs(gamma_end) > 1.0:
+            segs.append(
+                ManipSegment(f"Twist {clean}: Rewind J6", 0.30, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=0.0, fast_transit=True)
+            )
 
-        # Update dead-reckoned Core rotation: Core (upper 2 layers) rotated around -Z_world by `+gamma_nom`!
-        # Since z_tcp(beta=0) = [0, 0, -1], right-hand +gamma_nom around [0, 0, -1] is `-gamma_nom` around +Z_world!
-        self.tracked_cube_rot = R.from_euler("z", -gamma_nom, degrees=True).as_matrix() @ self.tracked_cube_rot
+        # Update dead-reckoned Core rotation: Core (upper 2 layers) rotated around -Z_world by `+delta_gamma`!
+        # Since z_tcp(beta=0) = [0, 0, -1], right-hand +delta_gamma around [0, 0, -1] is `-delta_gamma` around +Z_world!
+        self.tracked_cube_rot = R.from_euler("z", -delta_gamma, degrees=True).as_matrix() @ self.tracked_cube_rot
         return segs
 
     # ------------------------------------------------------------------
@@ -507,23 +603,23 @@ class RubiksManipulator:
             self._append_observe_clear(pause_s=0.35)
         elif action == ManipulationAction.HOVER:
             self._segments.append(
-                ManipSegment("Hover Over Cube", 0.65, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=g_align)
+                ManipSegment("Hover Over Cube", 0.55, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=g_align, fast_transit=True)
             )
         elif action == ManipulationAction.GRASP:
             self._segments.extend(
                 [
                     ManipSegment("Hover", 0.55, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=g_align),
-                    ManipSegment("Descend", 0.45, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=g_align),
-                    ManipSegment("Grasp Cube", 0.30, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=g_align),
+                    ManipSegment("Descend", 0.48, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=g_align),
+                    ManipSegment("Grasp Cube", 0.55, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=g_align, verify_grasp_at_end=True),
                 ]
             )
         elif action == ManipulationAction.LIFT:
             self._segments.extend(
                 [
                     ManipSegment("Hover", 0.55, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=g_align),
-                    ManipSegment("Descend", 0.45, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=g_align),
-                    ManipSegment("Clamp", 0.25, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=g_align),
-                    ManipSegment("Lift & Inspect", 0.55, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_lift + 0.015]), pitch_beta_deg=0.0, roll_gamma_deg=0.0),
+                    ManipSegment("Descend", 0.48, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=g_align),
+                    ManipSegment("Clamp", 0.55, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=g_align, verify_grasp_at_end=True),
+                    ManipSegment("Lift & Inspect", 0.55, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_lift + 0.015]), pitch_beta_deg=0.0, roll_gamma_deg=0.0, require_cube_held=True),
                 ]
             )
         elif action == ManipulationAction.PLACE:
@@ -540,10 +636,10 @@ class RubiksManipulator:
             offset_y = 0.065 if cy <= 0.02 else -0.065
             dst = np.array([self.nominal_xy[0], offset_y], dtype=np.float64)
             self._segments.extend(self._build_align_and_yaw_segments(np.array([cx, cy]), dst, extra_world_yaw_deg=0.0))
-            self._append_observe_clear(pause_s=0.20, label="Park After Pick&Place")
+            self._append_observe_clear(pause_s=0.20, label="Park After Pick&Place", allow_smart_skip=True)
         elif action == ManipulationAction.ALIGN_CUBE:
             self._segments.extend(self._build_align_and_yaw_segments(np.array([cx, cy]), self.nominal_xy, extra_world_yaw_deg=0.0))
-            self._append_observe_clear(pause_s=0.25, label="Park After Align")
+            self._append_observe_clear(pause_s=0.25, label="Park After Align", allow_smart_skip=True)
         elif action == ManipulationAction.TWIST_D_TILT45:
             floor_f = self.get_estimated_bottom_face()
             self.start_robotic_move(floor_f, latest_estimate=latest_estimate)
@@ -564,9 +660,12 @@ class RubiksManipulator:
         self.update_vision_estimate(latest_estimate)
         self.active_action = ManipulationAction.REALIGN_FACE
         self._pending_realign_face = target_face.strip().upper()[0]
-        # Refresh vision from unoccluded pose first so realignment uses live camera pose!
-        self._append_observe_clear(pause_s=0.25, label=f"Observe Before Flip->{self._pending_realign_face}")
-        self.status_text = self._segments[0].label
+        if not self._is_vision_estimate_clean(latest_estimate, min_faces=1):
+            self._append_observe_clear(pause_s=0.25, label=f"Observe Before Flip->{self._pending_realign_face}", allow_smart_skip=True)
+            self.status_text = self._segments[0].label
+        else:
+            self.last_adaptive_event = "Smart Vision: Cube already locked — skipping pre-park!"
+            self.status_text = f"Flip->{self._pending_realign_face}"
 
     def start_robotic_move(
         self,
@@ -590,9 +689,13 @@ class RubiksManipulator:
             tokens = optimize_commuting_moves(tokens, initial_floor_face=self.get_estimated_bottom_face())
         self.active_action = ManipulationAction.SOLVE_CUBE
         self.solve_queue = tokens
-        # Start with an unoccluded camera check to lock onto exact live cube pose
-        self._append_observe_clear(pause_s=0.25, label="Pre-Solve Camera Check")
-        self.status_text = self._segments[0].label
+        # Only pull back before solving if the camera does not already have a clean lock on the cube!
+        if not self._is_vision_estimate_clean(latest_estimate, min_faces=1):
+            self._append_observe_clear(pause_s=0.25, label="Pre-Solve Camera Check", allow_smart_skip=True)
+            self.status_text = self._segments[0].label
+        else:
+            self.last_adaptive_event = "Smart Vision: Cube already locked — starting move directly!"
+            self.status_text = f"Move {tokens[0]}"
 
     def start_full_cube_scan(
         self,
@@ -605,32 +708,145 @@ class RubiksManipulator:
         self._scan_mode_active = True
         self._scan_attempts = 0
         self._solve_after_scan = bool(solve_when_done)
-        self._append_observe_clear(pause_s=0.35, label="Scan View 1 (Observe)")
+        self._append_observe_clear(pause_s=0.35, label="Scan View 1 (Observe)", allow_smart_skip=True)
         self.status_text = self._segments[0].label
 
     # ------------------------------------------------------------------
     # Closed-Loop Planner Continuation (Scan & Multi-Move Solve)
     # ------------------------------------------------------------------
+    def _trigger_adaptive_grasp_recovery(
+        self,
+        reason: str,
+        current_joints: np.ndarray,
+    ) -> None:
+        """
+        Closed-loop self-healing recovery when gripper spool feedback shows a missed grasp
+        (empty jaws) or mid-air cube slip/drop.
+        Aborts stale open-loop segments, safely opens & lifts, pulls straight back to Observe Clear
+        to re-measure the cube's actual live pose from RealSense, and retries automatically.
+        """
+        self._grasp_retry_count += 1
+        self._slip_accum_s = 0.0
+        self._segments.clear()
+        self._seg_resolved_target_joints = None
+
+        q_curr = np.asarray(current_joints[:5], dtype=np.float64).copy()
+        p_curr, b_curr, g_curr = self.kinematics.decompose_5dof_pose(q_curr)
+
+        # Safe retract: open jaws right here, lift straight up to hover if low, then pull back to Observe Clear
+        self._segments.append(
+            ManipSegment(
+                label=f"Recover: Open ({reason})",
+                duration_s=0.35,
+                gripper_rad=self.grip_open_rad,
+                target_joints=q_curr.copy(),
+            )
+        )
+        if float(p_curr[2]) < self.z_hover - 0.012:
+            p_up = np.array([p_curr[0], p_curr[1], self.z_hover], dtype=np.float64)
+            self._segments.append(
+                ManipSegment(
+                    label="Recover: Lift Safe",
+                    duration_s=0.55,
+                    gripper_rad=self.grip_open_rad,
+                    target_pos=p_up,
+                    pitch_beta_deg=0.0,
+                    roll_gamma_deg=0.0,
+                )
+            )
+
+        if self._grasp_retry_count > self._max_grasp_retries:
+            # Give up gracefully after max retries; park clear so user can inspect
+            self._scan_mode_active = False
+            self._pending_realign_face = None
+            self._pending_flip_face = None
+            self._retry_single_action = None
+            self._active_solve_move = None
+            self.solve_queue.clear()
+            self._append_observe_clear(pause_s=0.35, label="Stopped (Max Retries)")
+            msg = f"ADAPTIVE STOP: {reason} ({self._max_grasp_retries}/{self._max_grasp_retries} retries) — check cube position"
+            self.last_adaptive_event = msg
+            self.status_text = msg
+            return
+
+        # Preserve high-level goal so `_advance_closed_loop_plan` re-plans from fresh camera pose!
+        if self._scan_mode_active:
+            self._scan_attempts = max(0, self._scan_attempts - 1)
+        elif self._active_solve_move is not None:
+            self.solve_queue.insert(0, self._active_solve_move)
+            self._active_solve_move = None
+        elif self.active_action in (
+            ManipulationAction.ALIGN_CUBE,
+            ManipulationAction.PICK_AND_PLACE,
+            ManipulationAction.GRASP,
+            ManipulationAction.LIFT,
+        ):
+            self._retry_single_action = self.active_action
+
+        self._append_observe_clear(
+            pause_s=0.60,
+            label=f"Recover Re-Scan ({self._grasp_retry_count}/{self._max_grasp_retries})",
+        )
+        msg = f"ADAPTIVE RETRY {self._grasp_retry_count}/{self._max_grasp_retries}: {reason} — re-scanning cube"
+        self.last_adaptive_event = msg
+        self.status_text = msg
+
+    def _get_live_camera_horiz_dir(self) -> np.ndarray:
+        """Unit horizontal vector from cube toward actual calibrated RealSense camera."""
+        if self.kinematics.camera_T_world_cam is not None:
+            cam_xy = self.kinematics.camera_T_world_cam[:2, 3]
+            v = cam_xy - self.tracked_cube_pos[:2]
+            n = float(np.linalg.norm(v))
+            if n > 1e-3:
+                return np.array([v[0] / n, v[1] / n, 0.0], dtype=np.float64)
+        return np.array([0.70710678, -0.70710678, 0.0], dtype=np.float64)
+
     def _advance_closed_loop_plan(
         self,
         aggregator: Optional[CubeStateAggregator],
         solve_planner_fn: Optional[Callable[[str], Optional[str]]],
     ) -> None:
         """Called automatically whenever the low-level segment queue drains."""
+        # 0. Adaptive retry of a standalone primitive after fresh camera re-scan
+        if self._retry_single_action is not None:
+            act = self._retry_single_action
+            self._retry_single_action = None
+            retries = self._grasp_retry_count
+            last_evt = self.last_adaptive_event
+            self.start_action(act, latest_estimate=None)
+            self._grasp_retry_count = retries
+            self.last_adaptive_event = last_evt
+            return
+
+        # 0b. Pending camera-verified Flip after a Pre-Align maneuver
+        if self._pending_flip_face is not None:
+            target_flip = self._pending_flip_face
+            self._pending_flip_face = None
+            segs = self._build_flip_side_face_to_floor_segments(target_flip)
+            if segs:
+                self._segments.extend(segs)
+                self._append_observe_clear(pause_s=0.45, label=f"Verify Flip->{target_flip}", allow_smart_skip=True)
+                return
+
         # 1. Single face realignment request
         if self._pending_realign_face is not None:
             target_f = self._pending_realign_face
-            self._pending_realign_face = None
-            segs = self._build_realign_face_to_floor_segments(target_f)
-            if segs:
-                self._segments.extend(segs)
-                self._append_observe_clear(pause_s=0.25, label=f"Verify Floor={target_f}")
-            return
+            curr_floor = self.get_estimated_bottom_face()
+            if curr_floor == target_f:
+                self._pending_realign_face = None
+            else:
+                segs = self._build_realign_face_to_floor_segments(target_f)
+                if segs:
+                    self._segments.extend(segs)
+                    self._append_observe_clear(pause_s=0.45, label=f"Verify Floor={target_f}", allow_smart_skip=True)
+                    return
+                self._pending_realign_face = None
 
-        # 2. Autonomous 6-Face Direct Vision Scan
+        # 2. Autonomous 6-Face Direct Vision Scan (1 physical maneuver per camera sync!)
         if self._scan_mode_active:
             if aggregator is not None and aggregator.is_complete():
                 self._scan_mode_active = False
+                self._grasp_retry_count = 0
                 if self._solve_after_scan and solve_planner_fn is not None:
                     self._solve_after_scan = False
                     k_str = aggregator.get_kociemba_string()
@@ -652,24 +868,38 @@ class RubiksManipulator:
                 else:
                     self.active_action = ManipulationAction.NONE
                     self.status_text = "Scan Complete (54/54)"
+                    self.last_adaptive_event = "Scan complete (54/54 verified!)"
                     return
 
             if self._scan_mode_active:
                 self._scan_attempts += 1
-                if self._scan_attempts > 5:
+                if self._scan_attempts > 8:
                     self._scan_mode_active = False
                     self.active_action = ManipulationAction.NONE
-                    self.status_text = "Scan Max Retries Reached"
+                    self.status_text = "Scan Max Attempts Reached"
                     return
 
                 scanned = set(aggregator.scanned_faces) if aggregator is not None else set()
                 missing = [f for f in ("U", "R", "F", "D", "L", "B") if f not in scanned]
 
                 cx, cy = float(self.tracked_cube_pos[0]), float(self.tracked_cube_pos[1])
-                yaw_err = self._compute_cube_radial_yaw_error_deg(cx, cy)
+                curr_floor = self.get_estimated_bottom_face()
+                curr_top = OPPOSITE_FACE[curr_floor]
 
-                # If View 1 missed faces because cube was at a 45-deg grazing diagonal, square it to World axes first!
-                if len(scanned) < 3 and self._scan_attempts == 1:
+                # Closed-loop post-action verification: detect if previous flip didn't expose anything new!
+                if self._last_scan_top_face is not None and curr_top == self._last_scan_top_face and len(scanned) <= self._last_scan_face_count:
+                    self._scan_stalled_flips += 1
+                    self.last_adaptive_event = (
+                        f"ADAPT: Previous scan move didn't reveal new face (top still {curr_top}) — trying alternate rotation"
+                    )
+                else:
+                    self._scan_stalled_flips = 0
+                self._last_scan_top_face = curr_top
+                self._last_scan_face_count = len(scanned)
+
+                # If cube drifted far from nominal sweet spot or View 1 needs squaring, align first & re-scan!
+                xy_drift = math.hypot(cx - float(self.nominal_xy[0]), cy - float(self.nominal_xy[1]))
+                if (len(scanned) < 2 and self._scan_attempts == 1) or xy_drift > 0.045:
                     self._segments.extend(
                         self._build_align_and_yaw_segments(
                             np.array([cx, cy]),
@@ -678,97 +908,115 @@ class RubiksManipulator:
                             align_to_world_axes=True,
                         )
                     )
-                    self._append_observe_clear(pause_s=0.35, label="Scan View 1b (Aligned)")
+                    self._append_observe_clear(pause_s=0.45, label="Scan Re-Center Sync", allow_smart_skip=True)
                     return
 
-                # Choose a flip that puts a missing face onto +Z Top AND exposes remaining missing faces to (+X, -Y)!
-                curr_floor = self.get_estimated_bottom_face()
-                curr_top = OPPOSITE_FACE[curr_floor]
-
-                # Prefer flipping a horizontal face whose opposite is in `missing` (puts that missing face on +Z Top!)
-                chosen_flip_to_floor = None
-                for m_face in missing:
-                    opp = OPPOSITE_FACE[m_face]
-                    if opp not in (curr_floor, curr_top):
-                        chosen_flip_to_floor = opp
-                        break
-                if chosen_flip_to_floor is None:
-                    for cand in ("R", "F", "L", "B", "U", "D"):
-                        if cand not in (curr_floor, curr_top):
-                            chosen_flip_to_floor = cand
-                            break
-
-                self._segments.extend(self._build_flip_side_face_to_floor_segments(chosen_flip_to_floor))
-
-                # Evaluate exact World-axis yaw (0, +90, -90, 180) so remaining missing horizontal faces
-                # point directly along +X_world and -Y_world (symmetric 0.50 viewing cosine to RealSense!)
+                # Check if a simple 90/180-deg in-place yaw exposes missing horizontal faces directly to camera!
+                cam_horiz = self._get_live_camera_horiz_dir()
                 q1_nom_deg = math.degrees(
                     self.kinematics.compute_radial_plane_angle(
                         np.array([self.nominal_xy[0], self.nominal_xy[1], self.table_z + 0.0285])
                     )
                 )
-                cam_horiz = np.array([0.70710678, -0.70710678, 0.0], dtype=np.float64)
 
-                def _vis_score(r_mat: np.ndarray) -> float:
+                def _side_vis_score(r_mat: np.ndarray) -> float:
                     sc = 0.0
                     for mf in missing:
                         nw = r_mat @ CANONICAL_NORMALS[mf]
-                        if nw[2] > 0.7:
-                            sc += 2.0
-                        elif abs(nw[2]) < 0.4:
+                        if abs(nw[2]) < 0.4:
                             dot_c = float(np.dot(nw, cam_horiz))
-                            if dot_c > 0.35:
-                                sc += 1.0 + 0.25 * dot_c
+                            if dot_c > 0.45:
+                                sc += 1.0 + 0.3 * dot_c
                     return sc
 
-                no_yaw_score = _vis_score(self.tracked_cube_rot)
-                best_yaw = 0.0
-                best_vis_score = -10.0
-                for cand_yaw in (0.0, 90.0, -90.0, 180.0):
-                    r_cand = R.from_euler("z", cand_yaw - q1_nom_deg, degrees=True).as_matrix() @ self.tracked_cube_rot
-                    score = _vis_score(r_cand)
-                    if score > best_vis_score + 1e-3:
-                        best_vis_score = score
-                        best_yaw = cand_yaw
-
-                if best_vis_score > no_yaw_score + 0.25:
-                    self._segments.extend(
-                        self._build_align_and_yaw_segments(
-                            self.nominal_xy,
-                            self.nominal_xy,
-                            extra_world_yaw_deg=best_yaw,
-                            align_to_world_axes=True,
+                # If all missing faces are currently horizontal (not on the floor!), just yaw them toward the camera!
+                missing_on_floor = curr_floor in missing
+                if not missing_on_floor and self._scan_stalled_flips == 0:
+                    best_yaw = 0.0
+                    best_sc = _side_vis_score(self.tracked_cube_rot)
+                    for cand_yaw in (90.0, -90.0, 180.0):
+                        r_cand = R.from_euler("z", cand_yaw, degrees=True).as_matrix() @ self.tracked_cube_rot
+                        sc = _side_vis_score(r_cand)
+                        if sc > best_sc + 0.35:
+                            best_sc = sc
+                            best_yaw = cand_yaw
+                    if abs(best_yaw) > 1.0:
+                        self._segments.extend(
+                            self._build_align_and_yaw_segments(
+                                np.array([cx, cy]),
+                                self.nominal_xy,
+                                extra_world_yaw_deg=best_yaw,
+                                align_to_world_axes=False,
+                            )
                         )
-                    )
+                        self._append_observe_clear(pause_s=0.45, label=f"Scan Yaw {best_yaw:+.0f} Sync", allow_smart_skip=True)
+                        return
 
-                self._append_observe_clear(pause_s=0.38, label=f"Scan View {self._scan_attempts + 1}")
+                # Otherwise pick a horizontal face to flip onto the floor (bringing a missing face to +Z Top!)
+                side_candidates = [c for c in ("R", "F", "L", "B", "U", "D") if c not in (curr_floor, curr_top)]
+                chosen_flip_to_floor = None
+                if self._scan_stalled_flips == 0:
+                    for m_face in missing:
+                        opp = OPPOSITE_FACE[m_face]
+                        if opp in side_candidates:
+                            chosen_flip_to_floor = opp
+                            break
+                if chosen_flip_to_floor is None and side_candidates:
+                    chosen_flip_to_floor = side_candidates[self._scan_stalled_flips % len(side_candidates)]
+
+                self._segments.extend(self._build_flip_side_face_to_floor_segments(chosen_flip_to_floor))
+                self._append_observe_clear(pause_s=0.48, label=f"Scan View {self._scan_attempts + 1}", allow_smart_skip=True)
                 return
 
-        # 3. Autonomous Physical Move Queue (`SOLVE_CUBE` / `ROBOT_MOVE`)
+        # 3. Autonomous Physical Move Queue (`SOLVE_CUBE` / `ROBOT_MOVE`) — closed-loop per step!
         if self.solve_queue:
-            next_move = self.solve_queue.pop(0)
+            next_move = self.solve_queue[0]
             target_face = next_move[0]
             curr_floor = self.get_estimated_bottom_face()
 
             if curr_floor != target_face:
-                self._segments.extend(self._build_realign_face_to_floor_segments(target_face))
+                # Realign ONE step at a time with camera verification before twisting!
+                segs = self._build_realign_face_to_floor_segments(target_face)
+                if segs:
+                    self._segments.extend(segs)
+                    self._append_observe_clear(pause_s=0.40, label=f"Verify Floor={target_face}", allow_smart_skip=True)
+                    return
 
-            self._segments.extend(self._build_floor_twist_segments(next_move))
-
-            # Periodically refresh vision from OBSERVE_CLEAR before upcoming face flips or at completion
-            need_flip_next = bool(self.solve_queue) and (self.solve_queue[0][0] != target_face)
-            if not self.solve_queue:
-                self._append_observe_clear(pause_s=0.30, label="Solve Complete (Park)")
-            elif need_flip_next:
-                self._append_observe_clear(pause_s=0.22, label="Closed-Loop Pose Sync")
+            # Floor face verified — pop and execute the floor twist!
+            self._active_solve_move = self.solve_queue.pop(0)
+            self._segments.extend(self._build_floor_twist_segments(self._active_solve_move))
+            self._append_observe_clear(pause_s=0.35, label="Closed-Loop Pose Sync", allow_smart_skip=bool(self.solve_queue))
             return
 
+        self._active_solve_move = None
         self.active_action = ManipulationAction.NONE
         self.status_text = "Ready"
 
     # ------------------------------------------------------------------
     # Real-Time Trajectory Evaluator (`dt_s` Seconds)
     # ------------------------------------------------------------------
+    def start_joint_move(
+        self,
+        target_joints: np.ndarray,
+        gripper_rad: Optional[float] = None,
+        label: str = "Smooth Move",
+        min_duration_s: float = 1.4,
+    ) -> None:
+        """Enqueue a calm, velocity- and acceleration-bounded 5th-order min-jerk joint move."""
+        self.cancel_all()
+        self.active_action = ManipulationAction.OBSERVE_CLEAR
+        g_target = self.grip_open_rad if gripper_rad is None else float(gripper_rad)
+        self._segments.append(
+            ManipSegment(
+                label=label,
+                duration_s=float(min_duration_s),
+                gripper_rad=g_target,
+                target_joints=np.asarray(target_joints[:5], dtype=np.float64).copy(),
+                fast_transit=True,
+            )
+        )
+        self.status_text = label
+
     def _begin_current_segment(self, current_joints: np.ndarray, current_grip: float) -> None:
         seg = self._segments[0]
         self._seg_elapsed_s = 0.0
@@ -791,13 +1039,37 @@ class RubiksManipulator:
             )
         self._seg_resolved_target_joints = q_end
 
-        # Enforce hardware velocity limits: duration_s >= 1.875 * max(|dq| / safe_vel_limit)
-        # (For 5th-order min-jerk, peak velocity is 1.875 * delta_q / T)
-        if not seg.pause_for_camera:
+        # Enforce hardware velocity AND acceleration limits for 5th-order minimum-jerk:
+        # Non-contact transits (`fast_transit=True`) run at full ceiling;
+        # Contact moves run at 0.52x arm speed, while J5 wrist twist (`adaptive_floor_hold`) runs
+        # at crisp 0.90x wrist speed so bottom-layer turns feel fluid and never sluggish!
+        if not seg.pause_for_camera and not seg.adaptive_floor_touchdown:
+            if seg.fast_transit:
+                vel_scale = np.ones(5, dtype=np.float64)
+                acc_scale = np.ones(5, dtype=np.float64)
+            elif seg.adaptive_floor_hold:
+                vel_scale = np.array([0.55, 0.55, 0.55, 0.65, 0.95], dtype=np.float64)
+                acc_scale = np.array([0.55, 0.55, 0.55, 0.70, 0.95], dtype=np.float64)
+            else:
+                vel_scale = np.array([0.55, 0.55, 0.55, 0.70, 0.85], dtype=np.float64)
+                acc_scale = np.array([0.55, 0.55, 0.55, 0.75, 0.85], dtype=np.float64)
             dq = np.abs(q_end - self._seg_start_joints)
-            min_safe_T = float(np.max(1.875 * dq / np.maximum(self.safe_vel_limits, 0.1)))
+            min_vel_T = float(np.max(1.875 * dq / np.maximum(self.safe_vel_limits * vel_scale, 0.1)))
+            min_acc_T = float(np.max(np.sqrt(5.7735 * dq / np.maximum(self.safe_acc_limits * acc_scale, 0.15))))
+            min_safe_T = max(min_vel_T, min_acc_T)
             if min_safe_T > seg.duration_s:
                 seg.duration_s = min_safe_T
+
+        if seg.tare_floor_force:
+            self._floor_tare_samples.clear()
+            self._floor_force_tare_tau = None
+            self._adaptive_twist_z_offset = 0.0
+            self._twist_force_ema_n = 0.0
+        if seg.adaptive_floor_touchdown:
+            self._twist_touchdown_accum_s = 0.0
+            self._twist_force_ema_n = 0.0
+        if seg.verify_twist_torque:
+            self._twist_peak_j5_nm = 0.0
 
         self.status_text = seg.label
 
@@ -810,6 +1082,8 @@ class RubiksManipulator:
         aggregator: Optional[CubeStateAggregator] = None,
         vision_refresh_cb: Optional[Callable[[], Optional[CubePoseEstimate]]] = None,
         solve_planner_fn: Optional[Callable[[str], Optional[str]]] = None,
+        grasp_check_cb: Optional[Callable[[], Tuple[Optional[bool], str]]] = None,
+        effort_cb: Optional[Callable[[], Optional[np.ndarray]]] = None,
     ) -> Tuple[np.ndarray, np.ndarray, float]:
         """
         Advance the physical manipulation trajectory by `dt_s` seconds.
@@ -823,12 +1097,45 @@ class RubiksManipulator:
         if not self._segments:
             self._advance_closed_loop_plan(aggregator=aggregator, solve_planner_fn=solve_planner_fn)
             if not self._segments:
+                self.active_downforce_n = 0.0
                 return (
                     np.asarray(current_joints[:5], dtype=np.float64).copy(),
                     np.zeros(5, dtype=np.float64),
                     float(current_grip_rad),
                 )
             self._begin_current_segment(current_joints, current_grip_rad)
+
+        # Smart Vision Skip: before pulling the arm back to Observe Clear, check if the camera
+        # ALREADY clearly sees the cube right here — skip unnecessary parking!
+        while (
+            self._segments
+            and self._segments[0].smart_skip_if_vision_ok
+            and self._seg_elapsed_s == 0.0
+            and vision_refresh_cb is not None
+        ):
+            fresh = vision_refresh_cb()
+            min_f = 2 if self._scan_mode_active else 1
+            if self._is_vision_estimate_clean(fresh, min_faces=min_f):
+                self.update_vision_estimate(fresh)
+                skipped_lbl = self._segments[0].label
+                self._segments.pop(0)
+                if self._segments and self._segments[0].pause_for_camera:
+                    self._segments.pop(0)
+                self._seg_resolved_target_joints = None
+                self.last_adaptive_event = f"Smart Vision: Cube clear ({len(fresh.visible_faces)} faces) — skipped '{skipped_lbl}'!"
+                if not self._segments:
+                    self._advance_closed_loop_plan(aggregator=aggregator, solve_planner_fn=solve_planner_fn)
+                if not self._segments:
+                    return (
+                        np.asarray(current_joints[:5], dtype=np.float64).copy(),
+                        np.zeros(5, dtype=np.float64),
+                        float(current_grip_rad),
+                    )
+                self._begin_current_segment(current_joints, current_grip_rad)
+            else:
+                # Camera IS occluded by arm — proceed with Observe Clear pull-back!
+                self._segments[0].smart_skip_if_vision_ok = False
+                break
 
         if self._seg_resolved_target_joints is None:
             self._begin_current_segment(current_joints, current_grip_rad)
@@ -847,44 +1154,196 @@ class RubiksManipulator:
                 self.update_vision_estimate(fresh)
 
         if seg.target_joints is not None:
+            self.active_downforce_n = 0.0
             q_end = self._seg_resolved_target_joints
             q_cmd = self._seg_start_joints + s * (q_end - self._seg_start_joints)
             qd_cmd = (ds_du / T) * (q_end - self._seg_start_joints)
         else:
             pos_t = self._seg_start_pos + s * (seg.target_pos - self._seg_start_pos)
             beta_t = self._seg_start_beta + s * (seg.pitch_beta_deg - self._seg_start_beta)
-            gamma_t = self._seg_start_gamma + s * (seg.roll_gamma_deg - self._seg_start_gamma)
+            # Smooth continuous micro-overtwist bump (zero velocity at u=0 and u=1, peaks at u=0.71 -> zero mid-turn stop!)
+            _over_bump = ((u ** 5) * ((1.0 - u) ** 2)) / 0.0151869 if seg.overtwist_peak_deg != 0.0 else 0.0
+            gamma_t = self._seg_start_gamma + s * (seg.roll_gamma_deg - self._seg_start_gamma) + seg.overtwist_peak_deg * _over_bump
+
+            # Adaptive torque-sensed floor press + direct Jacobian downforce feedforward during `-45 deg` twist
+            tau_meas = effort_cb() if effort_cb is not None else None
+            target_fz = float(self.twist_target_downforce_n + self._twist_force_boost_n)
+            touch_thresh_n = max(2.8, 0.65 * target_fz)
+            force_touchdown_done = False
+            self.active_downforce_n = 0.0
+
+            if seg.tare_floor_force and tau_meas is not None and u >= 0.30:
+                tau_g = self.kinematics.get_gravity_compensation_efforts(current_joints)
+                self._floor_tare_samples.append(np.asarray(tau_meas[:5], dtype=np.float64) - tau_g)
+                self._floor_force_tare_tau = np.mean(np.stack(self._floor_tare_samples, axis=0), axis=0)
+
+            if seg.adaptive_floor_touchdown:
+                # Linear gentle descent in Z; ignore initial 10% startup acceleration to prevent mid-air false trigger
+                nominal_z = float(seg.target_pos[2]) + 0.028
+                if self._twist_touchdown_accum_s > 0.0:
+                    pos_t = np.array([seg.target_pos[0], seg.target_pos[1], nominal_z + self._adaptive_twist_z_offset], dtype=np.float64)
+                else:
+                    pos_t = self._seg_start_pos + u * (seg.target_pos - self._seg_start_pos)
+                if tau_meas is not None:
+                    fz_raw = self.kinematics.estimate_downward_force_n(
+                        current_joints, tau_meas, self._floor_force_tare_tau
+                    )
+                    self._twist_force_ema_n = 0.75 * self._twist_force_ema_n + 0.25 * fz_raw
+                    if u >= 0.12 and self._twist_force_ema_n >= touch_thresh_n:
+                        if self._twist_touchdown_accum_s == 0.0:
+                            # Lock exact contact Z with -4 mm elastic seating preload so pos PID + tau_press push DOWN together!
+                            self._adaptive_twist_z_offset = float(np.clip((pos_t[2] - nominal_z) - 0.004, -0.028, 0.012))
+                        self._twist_touchdown_accum_s += max(float(dt_s), 1e-4)
+                        self.active_downforce_n = target_fz * min(1.0, self._twist_touchdown_accum_s / 0.05)
+                        if self._twist_touchdown_accum_s >= 0.05:
+                            self.last_adaptive_event = (
+                                f"Floor press locked: Fz={self._twist_force_ema_n:.1f} N + {target_fz:.1f} N press "
+                                f"(dZ={self._adaptive_twist_z_offset * 1000.0:+.1f} mm)"
+                            )
+                            force_touchdown_done = True
+                    else:
+                        self._twist_touchdown_accum_s = max(0.0, self._twist_touchdown_accum_s - 0.5 * float(dt_s))
+                    # If we reach max depth without hitting touch_thresh_n, KEEP deepest Z (never snap back to 0!)
+                    if u >= 1.0 and not force_touchdown_done:
+                        self._adaptive_twist_z_offset = float(np.clip(pos_t[2] - nominal_z, -0.028, 0.012))
+                        self.last_adaptive_event = (
+                            f"Floor press at max depth (Fz={self._twist_force_ema_n:.1f} N) + {target_fz:.1f} N active press "
+                            f"(dZ={self._adaptive_twist_z_offset * 1000.0:+.1f} mm)"
+                        )
+                elif u >= 0.56:
+                    # Mock / no-torque fallback: stop cleanly at nominal z_tilt_cube
+                    self._adaptive_twist_z_offset = 0.0
+                    force_touchdown_done = True
+
+            elif seg.adaptive_floor_hold:
+                # Apply direct Jacobian downward press torque (`J^T @ [0, 0, -target_fz]`) throughout the entire turn!
+                self.active_downforce_n = target_fz
+                if tau_meas is not None:
+                    fz_raw = self.kinematics.estimate_downward_force_n(
+                        current_joints, tau_meas, self._floor_force_tare_tau
+                    )
+                    self._twist_force_ema_n = 0.75 * self._twist_force_ema_n + 0.25 * fz_raw
+                    # Gently track contact height if cube lifts/settles while turning
+                    if self._twist_force_ema_n < target_fz - 1.5:
+                        self._adaptive_twist_z_offset -= 0.012 * max(float(dt_s), 1e-4)
+                    elif self._twist_force_ema_n > target_fz + 3.5:
+                        self._adaptive_twist_z_offset += 0.015 * max(float(dt_s), 1e-4)
+                    self._adaptive_twist_z_offset = float(np.clip(self._adaptive_twist_z_offset, -0.028, 0.015))
+                    if seg.verify_twist_torque:
+                        j5_tare = float(self._floor_force_tare_tau[4]) if self._floor_force_tare_tau is not None else 0.0
+                        self._twist_peak_j5_nm = max(self._twist_peak_j5_nm, abs(float(tau_meas[4]) - j5_tare))
+                pos_t = pos_t.copy()
+                pos_t[2] = float(seg.target_pos[2]) + self._adaptive_twist_z_offset
+
             q_cmd = self.kinematics.solve_5dof_pose(
                 target_pos_world=pos_t,
                 pitch_beta_deg=beta_t,
                 roll_gamma_deg=gamma_t,
                 seed_joints=self._seg_start_joints,
             )
-            qd_cmd = (ds_du / T) * (self._seg_resolved_target_joints - self._seg_start_joints)
+            u_next = min(u + 1e-3, 1.0)
+            if u_next > u + 1e-6 and not force_touchdown_done:
+                s_n, _ = min_jerk_scalar(u_next)
+                frac_n = u_next if seg.adaptive_floor_touchdown else s_n
+                pos_n = self._seg_start_pos + frac_n * (seg.target_pos - self._seg_start_pos)
+                if seg.adaptive_floor_hold:
+                    pos_n = pos_n.copy()
+                    pos_n[2] = float(seg.target_pos[2]) + self._adaptive_twist_z_offset
+                beta_n = self._seg_start_beta + s_n * (seg.pitch_beta_deg - self._seg_start_beta)
+                _over_n = ((u_next ** 5) * ((1.0 - u_next) ** 2)) / 0.0151869 if seg.overtwist_peak_deg != 0.0 else 0.0
+                gamma_n = self._seg_start_gamma + s_n * (seg.roll_gamma_deg - self._seg_start_gamma) + seg.overtwist_peak_deg * _over_n
+                q_n = self.kinematics.solve_5dof_pose(
+                    target_pos_world=pos_n,
+                    pitch_beta_deg=beta_n,
+                    roll_gamma_deg=gamma_n,
+                    seed_joints=q_cmd,
+                )
+                qd_cmd = (q_n - q_cmd) / ((u_next - u) * T)
+            else:
+                qd_cmd = np.zeros(5, dtype=np.float64)
+
+            if force_touchdown_done:
+                u = 1.0
 
         grip_cmd = self._seg_start_grip + s * (seg.gripper_rad - self._seg_start_grip)
 
-        # Real-time tabletop collision & elbow-up safety verification
+        # Real-time tabletop, elbow-up, and camera keep-out safety verification
+        eff_clearance = -0.015 if (seg.adaptive_floor_touchdown or seg.adaptive_floor_hold) else self.min_table_clearance
         safety = self.kinematics.check_configuration_safety(
             q_cmd,
             gripper_rad=grip_cmd,
             table_z_m=self.table_z,
-            min_clearance_m=self.min_table_clearance,
+            min_clearance_m=eff_clearance,
         )
-        if not safety.is_safe and seg.target_pos is not None:
-            # Lift Z slightly if an interpolated point ever brushes the clearance margin
-            safe_pos = pos_t.copy()
-            safe_pos[2] += 0.008
-            q_cmd = self.kinematics.solve_5dof_pose(
-                target_pos_world=safe_pos,
-                pitch_beta_deg=beta_t,
-                roll_gamma_deg=gamma_t,
-                seed_joints=q_cmd,
-            )
+        if not safety.is_safe:
+            if "Camera keep-out" in safety.reason:
+                self.cancel_all()
+                self.status_text = f"BLOCKED: {safety.reason}"
+                return current_joints.copy(), np.zeros(5, dtype=np.float64), float(current_grip_rad)
+            if seg.target_pos is not None:
+                # Lift Z slightly if an interpolated point ever brushes tabletop clearance
+                safe_pos = pos_t.copy()
+                safe_pos[2] += 0.008
+                q_cmd = self.kinematics.solve_5dof_pose(
+                    target_pos_world=safe_pos,
+                    pitch_beta_deg=beta_t,
+                    roll_gamma_deg=gamma_t,
+                    seed_joints=q_cmd,
+                )
 
         q_cmd = np.clip(q_cmd, JOINT_MIN, JOINT_MAX)
 
+        # Real-time mid-flight slip / drop detection on carrying segments
+        if seg.require_cube_held and grasp_check_cb is not None:
+            held, diag = grasp_check_cb()
+            if held is False:
+                self._slip_accum_s += max(float(dt_s), 1e-4)
+                if self._slip_accum_s >= 0.18:
+                    self._trigger_adaptive_grasp_recovery(
+                        f"Cube slipped/dropped during '{seg.label}' ({diag})",
+                        current_joints=q_cmd,
+                    )
+                    if self._segments:
+                        self._begin_current_segment(q_cmd, self.grip_open_rad)
+                    return q_cmd.copy(), np.zeros(5, dtype=np.float64), float(self.grip_open_rad)
+            else:
+                self._slip_accum_s = max(0.0, self._slip_accum_s - 0.5 * float(dt_s))
+
         if u >= 1.0:
+            # Post-clamp hardware grasp verification BEFORE lifting or flipping!
+            if seg.verify_grasp_at_end and grasp_check_cb is not None:
+                held, diag = grasp_check_cb()
+                if held is False:
+                    self._trigger_adaptive_grasp_recovery(
+                        f"Grasp missed at '{seg.label}' ({diag})",
+                        current_joints=q_cmd,
+                    )
+                    if self._segments:
+                        self._begin_current_segment(q_cmd, self.grip_open_rad)
+                    return q_cmd.copy(), np.zeros(5, dtype=np.float64), float(self.grip_open_rad)
+                elif held is True:
+                    self.last_adaptive_event = f"Verified grasp at '{seg.label}' ({diag})"
+
+            if seg.verify_twist_torque and effort_cb is not None and effort_cb() is not None:
+                if self._twist_peak_j5_nm < 0.06 and self._twist_force_boost_n < 3.0:
+                    self._twist_force_boost_n = min(3.0, self._twist_force_boost_n + 1.5)
+                    self._trigger_adaptive_grasp_recovery(
+                        f"Free-air spin (J5 peak {self._twist_peak_j5_nm:.2f} Nm) — boosting floor press to {self.twist_target_downforce_n + self._twist_force_boost_n:.1f} N",
+                        current_joints=q_cmd,
+                    )
+                    if self._segments:
+                        self._begin_current_segment(q_cmd, self.grip_open_rad)
+                    return q_cmd.copy(), np.zeros(5, dtype=np.float64), float(self.grip_open_rad)
+                else:
+                    self.last_adaptive_event = (
+                        f"Verified floor twist (Fz={self._twist_force_ema_n:.1f} N, J5 peak={self._twist_peak_j5_nm:.2f} Nm)"
+                    )
+
+            if seg.resets_grasp_retries:
+                self._grasp_retry_count = 0
+                self._twist_force_boost_n = 0.0
+                self._active_solve_move = None
+
             last_q = q_cmd.copy()
             last_g = float(seg.gripper_rad)
             self._segments.pop(0)

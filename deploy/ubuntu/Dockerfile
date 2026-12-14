@@ -6,7 +6,11 @@ FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
@@ -32,6 +36,7 @@ COPY config /app/config
 COPY src/hebi_isaac/kinematics.py /app/src/hebi_isaac/kinematics.py
 COPY src/hebi_isaac/real_hardware.py /app/src/hebi_isaac/real_hardware.py
 COPY src/hebi_isaac/realsense_camera.py /app/src/hebi_isaac/realsense_camera.py
+COPY src/hebi_isaac/hand_eye_calibration.py /app/src/hebi_isaac/hand_eye_calibration.py
 COPY src/hebi_isaac/cube_pose_estimator.py /app/src/hebi_isaac/cube_pose_estimator.py
 COPY src/hebi_isaac/manipulator.py /app/src/hebi_isaac/manipulator.py
 COPY src/hebi_isaac/remote_protocol.py /app/src/hebi_isaac/remote_protocol.py
