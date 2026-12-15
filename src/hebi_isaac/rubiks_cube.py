@@ -35,28 +35,28 @@ CUBE_MASS_KG = 0.140             # [kg] 140 g realistic magnetic speedcube total
 DEFAULT_CUBE_CENTER = np.array([0.38, 0.0, CUBE_TOTAL_SIZE * 0.5], dtype=np.float64)
 SOLVED_KOCIEMBA_STRING = "UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB"
 
-# Official WCA Sticker & Body Colors (Realistic physical PVC diffuse albedos, zero HDR clipping)
+# Official WCA Sticker & Body Colors (Right-handed standard Western WCA cube: det([R, U, F]) = +1)
 STICKER_COLORS = {
     "White": (0.90, 0.90, 0.90),    # Top (+Z, U)
     "Yellow": (0.88, 0.80, 0.02),   # Bottom (-Z, D)
-    "Red": (0.78, 0.05, 0.05),      # Front (+Y, F)
-    "Orange": (0.90, 0.24, 0.01),   # Back (-Y, B)
+    "Red": (0.78, 0.05, 0.05),      # Front (-Y, F)
+    "Orange": (0.90, 0.24, 0.01),   # Back (+Y, B)
     "Blue": (0.04, 0.22, 0.82),     # Right (+X, R)
     "Green": (0.04, 0.65, 0.18),    # Left (-X, L)
     "Black": (0.07, 0.07, 0.07),    # Internal ABS plastic
 }
 
 # Face definitions: (outward_normal, axis_idx, grid_val, joint_axis_token, wca_cw_joint_sign)
-# Verified directly against `kociemba.solve(get_facelet_string())`:
+# Physical WCA CW looking at `face` from outside = -90 deg right-hand rotation around outward normal:
 # Rotating slice `face` by `+90 deg * wca_cw_joint_sign` around `+X/+Y/+Z` in Core frame
 # produces exact WCA move `face` (`kociemba.solve` returns `face'`).
 FACE_DEFS: Dict[str, Tuple[np.ndarray, int, int, str, float]] = {
-    "U": (np.array([0.0, 0.0, 1.0]), 2, 1, "Z", 1.0),
-    "D": (np.array([0.0, 0.0, -1.0]), 2, -1, "Z", -1.0),
-    "R": (np.array([1.0, 0.0, 0.0]), 0, 1, "X", 1.0),
-    "L": (np.array([-1.0, 0.0, 0.0]), 0, -1, "X", -1.0),
-    "F": (np.array([0.0, 1.0, 0.0]), 1, 1, "Y", 1.0),
-    "B": (np.array([0.0, -1.0, 0.0]), 1, -1, "Y", -1.0),
+    "U": (np.array([0.0, 0.0, 1.0]), 2, 1, "Z", -1.0),
+    "D": (np.array([0.0, 0.0, -1.0]), 2, -1, "Z", 1.0),
+    "R": (np.array([1.0, 0.0, 0.0]), 0, 1, "X", -1.0),
+    "L": (np.array([-1.0, 0.0, 0.0]), 0, -1, "X", 1.0),
+    "F": (np.array([0.0, -1.0, 0.0]), 1, -1, "Y", 1.0),
+    "B": (np.array([0.0, 1.0, 0.0]), 1, 1, "Y", -1.0),
 }
 
 AXIS_TO_FACES: Dict[int, Tuple[str, str]] = {
@@ -201,8 +201,8 @@ class RubiksCube:
             (0, 0, -1): "D",
             (1, 0, 0): "R",
             (-1, 0, 0): "L",
-            (0, 1, 0): "F",
-            (0, -1, 0): "B",
+            (0, -1, 0): "F",
+            (0, 1, 0): "B",
         }
 
         for i in (-1, 0, 1):
@@ -264,10 +264,10 @@ class RubiksCube:
                         self._add_sticker(c_path, "Sticker_U", "White", (0.0, 0.0, half_s), (sticker_width, sticker_width, sticker_thickness))
                     if k == -1:
                         self._add_sticker(c_path, "Sticker_D", "Yellow", (0.0, 0.0, -half_s), (sticker_width, sticker_width, sticker_thickness))
-                    if j == 1:
-                        self._add_sticker(c_path, "Sticker_F", "Red", (0.0, half_s, 0.0), (sticker_width, sticker_thickness, sticker_width))
                     if j == -1:
-                        self._add_sticker(c_path, "Sticker_B", "Orange", (0.0, -half_s, 0.0), (sticker_width, sticker_thickness, sticker_width))
+                        self._add_sticker(c_path, "Sticker_F", "Red", (0.0, -half_s, 0.0), (sticker_width, sticker_thickness, sticker_width))
+                    if j == 1:
+                        self._add_sticker(c_path, "Sticker_B", "Orange", (0.0, half_s, 0.0), (sticker_width, sticker_thickness, sticker_width))
                     if i == 1:
                         self._add_sticker(c_path, "Sticker_R", "Blue", (half_s, 0.0, 0.0), (sticker_thickness, sticker_width, sticker_width))
                     if i == -1:
@@ -1001,12 +1001,12 @@ class RubiksCube:
 
         face_order = ["U", "R", "F", "D", "L", "B"]
         face_grids = {
-            "U": [(x, y, 1) for y in (-1, 0, 1) for x in (-1, 0, 1)],
-            "R": [(1, y, z) for z in (1, 0, -1) for y in (1, 0, -1)],
-            "F": [(x, 1, z) for z in (1, 0, -1) for x in (-1, 0, 1)],
-            "D": [(x, y, -1) for y in (1, 0, -1) for x in (-1, 0, 1)],
-            "L": [(-1, y, z) for z in (1, 0, -1) for y in (-1, 0, 1)],
-            "B": [(x, -1, z) for z in (1, 0, -1) for x in (1, 0, -1)],
+            "U": [(x, y, 1) for y in (1, 0, -1) for x in (-1, 0, 1)],
+            "R": [(1, y, z) for z in (1, 0, -1) for y in (-1, 0, 1)],
+            "F": [(x, -1, z) for z in (1, 0, -1) for x in (-1, 0, 1)],
+            "D": [(x, y, -1) for y in (-1, 0, 1) for x in (-1, 0, 1)],
+            "L": [(-1, y, z) for z in (1, 0, -1) for y in (1, 0, -1)],
+            "B": [(x, 1, z) for z in (1, 0, -1) for x in (1, 0, -1)],
         }
 
         home_normals = {
@@ -1014,8 +1014,8 @@ class RubiksCube:
             "D": np.array([0.0, 0.0, -1.0]),
             "R": np.array([1.0, 0.0, 0.0]),
             "L": np.array([-1.0, 0.0, 0.0]),
-            "F": np.array([0.0, 1.0, 0.0]),
-            "B": np.array([0.0, -1.0, 0.0]),
+            "F": np.array([0.0, -1.0, 0.0]),
+            "B": np.array([0.0, 1.0, 0.0]),
         }
 
         facelet_chars: List[str] = []
@@ -1038,7 +1038,7 @@ class RubiksCube:
                 best_dot = -1.0
                 for orig_face, orig_norm in home_normals.items():
                     axis_idx = {"R": 0, "L": 0, "F": 1, "B": 1, "U": 2, "D": 2}[orig_face]
-                    axis_val = {"R": 1, "L": -1, "F": 1, "B": -1, "U": 1, "D": -1}[orig_face]
+                    axis_val = {"R": 1, "L": -1, "F": -1, "B": 1, "U": 1, "D": -1}[orig_face]
                     if c.home_grid[axis_idx] == axis_val:
                         curr_norm = c_rot @ orig_norm
                         dot = float(np.dot(curr_norm, target_norm))
@@ -1069,8 +1069,8 @@ class RubiksCube:
             "D": np.array([0.0, 0.0, -1.0]),
             "R": np.array([1.0, 0.0, 0.0]),
             "L": np.array([-1.0, 0.0, 0.0]),
-            "F": np.array([0.0, 1.0, 0.0]),
-            "B": np.array([0.0, -1.0, 0.0]),
+            "F": np.array([0.0, -1.0, 0.0]),
+            "B": np.array([0.0, 1.0, 0.0]),
         }
         floor_vec = np.array([0.0, 0.0, -1.0], dtype=np.float64)
         best_face = "D"

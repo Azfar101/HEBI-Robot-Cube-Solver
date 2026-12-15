@@ -57,10 +57,12 @@ if str(WORKSPACE_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT / "scripts"))
 
 from hebi_isaac.cube_pose_estimator import (
+    CANONICAL_COLOR_ORDER,
     CANONICAL_FACE_COLORS,
     CANONICAL_FACE_ORDER,
     CANONICAL_NORMALS,
     FACE_GRIDS,
+    ColorCalibrationProfile,
     CubePoseEstimate,
     CubeStateAggregator,
     RubiksCubePoseEstimator,
@@ -99,7 +101,8 @@ def _build_wca_cw_perms() -> Dict[str, List[int]]:
     perms: Dict[str, List[int]] = {}
     for f in CANONICAL_FACE_ORDER:
         axis = CANONICAL_NORMALS[f]
-        rot = R.from_rotvec(axis * (math.pi * 0.5)).as_matrix()
+        # Physical WCA CW when looking at face `f` from outside = right-hand -90 deg around outward normal
+        rot = R.from_rotvec(-axis * (math.pi * 0.5)).as_matrix()
         perm = list(range(54))
         for dst_idx, (coord, norm) in enumerate(slots):
             if int(round(float(np.dot(np.asarray(coord, dtype=np.float64), axis)))) == 1:
@@ -260,6 +263,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .swatch-cnt.ok { color: #7ee787; }
   .swatch-cnt.bad { color: #ff7b72; }
   .hint-xs { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .cal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+  .cal-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 5px 7px; border-radius: 6px; border: 1px solid var(--border); background: #0d1117;
+  }
+  .cal-lbl { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; min-width: 0; }
+  .cal-dot { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.28); flex-shrink: 0; }
+  .cal-meta { font-family: monospace; font-size: 10px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -281,7 +292,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="card">
         <div class="card-hdr">
           <h3>Live Intel RealSense D435i RGB-D</h3>
-          <span id="cam_badge" class="pill pill-warn">Camera</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button id="btn_cam_lock" class="btn btn-sm" onclick="toggleCamLock()">Lock AE/WB</button>
+            <span id="cam_badge" class="pill pill-warn">Camera</span>
+          </div>
         </div>
         <div class="cams">
           <div class="cam-box">
@@ -319,10 +333,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div class="hint-xs" style="margin-bottom:8px;">Click any sticker on 3D cube to paint (Right-click to clear, Drag to orbit, Keys 1-6). Centers U/R/F/D/L/B are fixed.</div>
             <div class="row">
               <button class="btn btn-primary" onclick="api('scan_full_cube')">Scan Cube</button>
+              <button class="btn btn-primary" onclick="api('scan_missing')">Scan Missing</button>
               <button class="btn btn-green" onclick="api('solve_scanned')">Solve</button>
               <button class="btn btn-green" onclick="api('scan_and_solve')">Scan &amp; Solve</button>
             </div>
             <div class="row">
+              <button class="btn btn-sm" onclick="api('repair_cube_state')">Auto-Fix Colors</button>
               <button class="btn btn-sm" onclick="api('set_cube_preset', {preset:'solved'})">Set Solved</button>
               <button class="btn btn-sm" onclick="api('reset_scan')">Clear</button>
             </div>
@@ -436,6 +452,20 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <div id="he_box" class="mono">Eye-to-Hand: Idle (0/12 poses)</div>
         </div>
       </details>
+
+      <details id="color_cal_card" class="card card-collapse">
+        <summary>4. Color Calibration (CIE Lab) <span id="color_cal_pill" class="pill pill-warn" style="margin-left:auto;margin-right:8px;">0/6</span></summary>
+        <div class="subbody">
+          <div class="row">
+            <button class="btn btn-sm btn-primary" onclick="api('color_cal_auto_solved')">Auto-Calibrate (Solved Cube)</button>
+            <button class="btn btn-sm btn-green" onclick="api('color_cal_save')">Save</button>
+            <button class="btn btn-sm" onclick="api('color_cal_reset')">Reset</button>
+            <label class="chk" style="margin-left:auto;"><input id="cal_center_only" type="checkbox" /> Center Only (Scrambled)</label>
+          </div>
+          <div id="color_cal_grid" class="cal-grid"></div>
+          <div id="color_cal_box" class="mono">Color Calibration: Uncalibrated (using Hue fallback)</div>
+        </div>
+      </details>
     </div>
   </div>
 
@@ -460,8 +490,17 @@ let currentCmdQ = [0, 1.1, 1.35, 0, 0];
 let activeBrush = "U";
 let lastCubeVersion = -1;
 let lastCubeState = null;
+let lastCamLocked = false;
 let rotX = -26, rotY = -38;
 const stickerEls = {};
+const CAL_COLORS = [
+  { name: "White",  ch: "U", hex: "#f3f4f6" },
+  { name: "Yellow", ch: "D", hex: "#facc15" },
+  { name: "Blue",   ch: "R", hex: "#2563eb" },
+  { name: "Green",  ch: "L", hex: "#16a34a" },
+  { name: "Red",    ch: "F", hex: "#dc2626" },
+  { name: "Orange", ch: "B", hex: "#f97316" }
+];
 
 function buildCube3D() {
   const cubeEl = document.getElementById("cube_3d");
@@ -670,6 +709,71 @@ function calibrateTable() {
   api("hand_eye_calibrate_table", getCalParams());
 }
 
+function toggleCamLock() {
+  api("camera_lock_ae_wb", { lock: !lastCamLocked });
+}
+
+function buildColorCalGrid() {
+  const g = document.getElementById("color_cal_grid");
+  if (!g) return;
+  g.innerHTML = "";
+  CAL_COLORS.forEach((c) => {
+    const row = document.createElement("div");
+    row.className = "cal-row";
+    row.innerHTML =
+      `<div class="cal-lbl">` +
+      `<span id="cal_dot_${c.name}" class="cal-dot" style="background:${c.hex};"></span>` +
+      `<div><div>${c.name} (${c.ch})</div><div id="cal_meta_${c.name}" class="cal-meta">uncal</div></div>` +
+      `</div>` +
+      `<div style="display:flex;gap:4px;">` +
+      `<button class="btn btn-sm" title="Capture current TOP face as ${c.name}" onclick="captureColorFace('${c.name}','top')">Top</button>` +
+      `<button class="btn btn-sm" title="Capture current FRONT face as ${c.name}" onclick="captureColorFace('${c.name}','front')">Front</button>` +
+      `</div>`;
+    g.appendChild(row);
+  });
+}
+
+function captureColorFace(colorName, surface) {
+  const centerOnly = !!document.getElementById("cal_center_only").checked;
+  api("color_cal_capture", { color: colorName, surface: surface, center_only: centerOnly });
+}
+
+function renderColorCalibration(cc, camSet) {
+  if (!cc) return;
+  const pill = document.getElementById("color_cal_pill");
+  if (pill) {
+    pill.textContent = cc.complete ? `6/6 ${cc.quality}` : `${cc.num_calibrated}/6`;
+    pill.className = "pill " + (cc.complete ? (cc.quality === "TIGHT" ? "pill-warn" : "pill-ok") : "pill-warn");
+  }
+  CAL_COLORS.forEach((c) => {
+    const info = cc.colors && cc.colors[c.name];
+    const dot = document.getElementById(`cal_dot_${c.name}`);
+    const meta = document.getElementById(`cal_meta_${c.name}`);
+    if (!info || !dot || !meta) return;
+    if (info.calibrated && info.rgb) {
+      dot.style.background = `rgb(${info.rgb[0]},${info.rgb[1]},${info.rgb[2]})`;
+      const t = info.counts ? info.counts.top : 0;
+      const s = info.counts ? info.counts.side : 0;
+      meta.textContent = `T:${t} S:${s}`;
+      meta.style.color = "#7ee787";
+    } else {
+      dot.style.background = c.hex;
+      meta.textContent = "uncal";
+      meta.style.color = "#8b949e";
+    }
+  });
+  const box = document.getElementById("color_cal_box");
+  if (box) {
+    const camStr = camSet && camSet.supported
+      ? `Cam AE/WB: ${camSet.locked ? "LOCKED" : "AUTO"} (exp=${camSet.exposure ?? "--"}, gain=${camSet.gain ?? "--"}, wb=${camSet.white_balance ?? "--"}K)`
+      : "Cam AE/WB: N/A";
+    const sepStr = cc.num_calibrated >= 2
+      ? `Min Lab Sep: ${cc.min_separation_de} dE (${cc.closest_pair})`
+      : "Capture all 6 colors (Top & Front recommended) or click Auto-Calibrate on a solved cube.";
+    box.textContent = `Status: ${cc.quality} | ${sepStr}\n${camStr}`;
+  }
+}
+
 async function api(action, params = {}, silent = false) {
   try {
     const res = await fetch("/api/" + action, {
@@ -726,6 +830,16 @@ async function refreshStatus() {
     const camb = document.getElementById("cam_badge");
     camb.textContent = s.camera_ready ? `LIVE #${s.frame_id}` : "NO CAMERA";
     camb.className = "pill " + (s.camera_ready ? "pill-ok" : "pill-warn");
+
+    if (s.camera_settings) {
+      lastCamLocked = !!s.camera_settings.locked;
+      const lockBtn = document.getElementById("btn_cam_lock");
+      if (lockBtn) {
+        lockBtn.textContent = lastCamLocked ? "AE/WB Locked" : "Lock AE/WB";
+        lockBtn.classList.toggle("btn-amber", lastCamLocked);
+      }
+    }
+    renderColorCalibration(s.color_calibration, s.camera_settings);
 
     ["SIM_ONLY", "REAL_TO_SIM", "SIM_TO_REAL"].forEach((m) => {
       const btn = document.getElementById("mode_" + m);
@@ -784,6 +898,7 @@ async function refreshStatus() {
 buildCube3D();
 buildPalette();
 buildSliders();
+buildColorCalGrid();
 setInterval(refreshStatus, 250);
 refreshStatus();
 </script>
@@ -827,9 +942,12 @@ class StandaloneRealSolver:
 
         self.camera: Any = None
         self.camera_ready: bool = False
+        self.color_calibration: ColorCalibrationProfile = ColorCalibrationProfile.load_from_yaml(
+            DEFAULT_SIM2REAL_YAML
+        )
         self.pose_estimator: Optional[RubiksCubePoseEstimator] = None
         self.state_aggregator: CubeStateAggregator = CubeStateAggregator(
-            None, allow_topological_d_inference=True
+            None, allow_topological_d_inference=False
         )
         self._init_camera_and_vision(cam_cfg, wcfg, MockCameraBackend)
 
@@ -849,12 +967,14 @@ class StandaloneRealSolver:
         self._loop_hz: float = 0.0
 
         self.last_pose_estimate: Optional[CubePoseEstimate] = None
+        self._last_pose_wall_t: float = 0.0
         self._vision_summary: str = "Waiting for camera frames..."
         self._rgb_jpg: Optional[bytes] = None
         self._depth_jpg: Optional[bytes] = None
         self._frame_seq: int = 0
         self._recent_frames: deque = deque(maxlen=12)
         self._auto_solve_after_scan: bool = False
+        self._cal_auto_saved: bool = False
         self.hand_eye = EyeToHandSession(
             cube_marker_id=int(cam_cfg.get("cube_aruco_id", 1)),
             cube_marker_size_m=float(cam_cfg.get("cube_aruco_size_m", 0.035)),
@@ -901,8 +1021,15 @@ class StandaloneRealSolver:
             self.pose_estimator = RubiksCubePoseEstimator(
                 self.camera,
                 table_z_m=float(wcfg.get("table_surface_z_m", 0.0)),
+                cube_size_m=float(wcfg.get("cube_size_m", 0.057)),
+                color_calibration=self.color_calibration,
             )
             self.state_aggregator.estimator = self.pose_estimator
+            if self.color_calibration.is_complete():
+                print(
+                    f"[RealSolver] Loaded CIE Lab color calibration ({self.color_calibration.status_dict()['quality']}).",
+                    flush=True,
+                )
 
     @staticmethod
     def _solve_kociemba_string(k_str: str) -> Optional[str]:
@@ -913,28 +1040,40 @@ class StandaloneRealSolver:
         return kociemba.solve(k_str)
 
     def _vision_refresh_for_manipulator(self) -> Optional[CubePoseEstimate]:
+        """Non-blocking pose lookup for the 100 Hz control loop (uses fresh `_vision_worker` estimate)."""
+        if self.last_pose_estimate is not None and (time.perf_counter() - self._last_pose_wall_t) < 0.45:
+            return self.last_pose_estimate
         if self.pose_estimator is None or self.camera is None:
             return self.last_pose_estimate
-        self.pose_estimator.reset_temporal_filter()
         with self._cam_lock:
             frame = self._recent_frames[-1] if self._recent_frames else None
-        if frame is not None:
-            rgb, depth = frame
-        else:
-            rgb, depth = self.camera.capture_rgbd()
-        if rgb is None or depth is None:
+        if frame is None:
             return self.last_pose_estimate
+        rgb, depth = frame
         est = self.pose_estimator.estimate_pose(
-            rgb, depth, generate_annotated_overlay=True, bypass_temporal_filter=True
+            rgb, depth, generate_annotated_overlay=False, bypass_temporal_filter=True
         )
         if est is not None:
             self.last_pose_estimate = est
-            if self.manipulator._scan_mode_active:
-                with self._state_lock:
-                    res = self.state_aggregator.add_observation(rgb, depth, estimate=est)
-                    if res.get("success"):
-                        self._cube_version += 1
+            self._last_pose_wall_t = time.perf_counter()
         return est
+
+    def _get_camera_settings_safe(self) -> Dict[str, Any]:
+        if self.camera is not None and hasattr(self.camera, "get_color_sensor_settings"):
+            try:
+                return self.camera.get_color_sensor_settings()
+            except Exception:
+                pass
+        return {"supported": False, "locked": False}
+
+    def _auto_lock_camera_for_scan(self) -> None:
+        if self.camera is not None and hasattr(self.camera, "lock_exposure_and_wb"):
+            try:
+                cur = self.camera.get_color_sensor_settings()
+                if cur.get("supported") and not cur.get("locked"):
+                    self.camera.lock_exposure_and_wb()
+            except Exception:
+                pass
 
     def _control_worker(self) -> None:
         dt_nom = 1.0 / max(self.control_hz, 20.0)
@@ -952,6 +1091,7 @@ class StandaloneRealSolver:
             with self._hw_lock:
                 # 1. Advance active autonomous manipulation trajectory
                 if self.manipulator.is_busy:
+                    was_scanning = bool(self.manipulator._scan_mode_active)
                     q_cmd, qd_cmd, g_cmd = self.manipulator.step(
                         dt_s=dt,
                         current_joints=self.commanded_q,
@@ -966,21 +1106,15 @@ class StandaloneRealSolver:
                     self.commanded_q = q_cmd.copy()
                     self.commanded_qd = qd_cmd.copy()
                     self.gripper_rad = float(g_cmd)
+                    if was_scanning and not self.manipulator._scan_mode_active:
+                        with self._state_lock:
+                            self._cube_version += 1
 
                     while self.manipulator.completed_moves:
                         mv_done = self.manipulator.completed_moves.pop(0)
                         with self._state_lock:
                             if apply_wca_move_to_aggregator(self.state_aggregator, mv_done):
                                 self._cube_version += 1
-
-                    if (
-                        self.manipulator.is_paused_for_camera
-                        and self.manipulator._scan_mode_active
-                        and self.manipulator._seg_elapsed_s >= 0.16
-                    ):
-                        scan_sample_counter += 1
-                        if scan_sample_counter % 8 == 0:
-                            self._vision_refresh_for_manipulator()
 
                 # 2. Step physical (or mock) HEBI hardware bridge at 100 Hz
                 if self.robot.is_connected:
@@ -1071,13 +1205,48 @@ class StandaloneRealSolver:
                 else:
                     t_est = time.perf_counter()
                     est = None
-                    if not self.manipulator.is_busy:
+                    in_cam_pause = bool(self.manipulator.is_paused_for_camera)
+                    pause_settled = in_cam_pause and float(self.manipulator._seg_elapsed_s) >= 0.14
+                    if (not self.manipulator.is_busy) or in_cam_pause:
                         est = self.pose_estimator.estimate_pose(
-                            rgb, depth, generate_annotated_overlay=True, bypass_temporal_filter=False
+                            rgb,
+                            depth,
+                            generate_annotated_overlay=True,
+                            bypass_temporal_filter=in_cam_pause,
                         )
                         if est is not None:
                             self.last_pose_estimate = est
-                            self.manipulator.update_vision_estimate(est)
+                            self._last_pose_wall_t = time.perf_counter()
+                            if not self.manipulator.is_busy or pause_settled:
+                                self.manipulator.update_vision_estimate(est)
+                            # Async multi-frame scan / auto-calibration accumulation during settled camera pauses
+                            if pause_settled and self.manipulator._scan_mode_active:
+                                with self._state_lock:
+                                    res = self.state_aggregator.add_observation(rgb, depth, estimate=est)
+                                    if res.get("success"):
+                                        self._cube_version += 1
+                            elif pause_settled and self.manipulator._calibration_scan_active and est.confidence >= 0.9:
+                                with self._state_lock:
+                                    for fname, vface in est.visible_faces.items():
+                                        if vface.viewing_cos < 0.42:
+                                            continue
+                                        rgbs_f = [
+                                            stk.rgb for stk in vface.stickers if not stk.occluded
+                                        ]
+                                        if len(rgbs_f) >= 6:
+                                            cname = CANONICAL_FACE_COLORS[fname]
+                                            self.color_calibration.add_samples(
+                                                cname, rgbs_f, surface=vface.surface, replace_surface=False
+                                            )
+                                            self.manipulator._calibration_visited_faces.add(fname)
+                                    if (
+                                        len(self.manipulator._calibration_visited_faces) >= 6
+                                        and self.color_calibration.is_complete()
+                                        and not self._cal_auto_saved
+                                    ):
+                                        self._cal_auto_saved = True
+                                        self.color_calibration.camera_settings = self._get_camera_settings_safe()
+                                        self.color_calibration.save_to_yaml(DEFAULT_SIM2REAL_YAML)
                     est_ms = (time.perf_counter() - t_est) * 1000.0
 
                     h, w = depth.shape[:2]
@@ -1085,8 +1254,10 @@ class StandaloneRealSolver:
                     if est is not None and est.annotated_rgb is not None:
                         vis_bgr = cv2.cvtColor(est.annotated_rgb, cv2.COLOR_RGB2BGR)
                         faces_str = ", ".join(f"{f}:{v.color_grid[1][1]}" for f, v in est.visible_faces.items()) or "none"
+                        flat_tag = "FLAT" if getattr(est, "is_flat_on_table", False) else "6DoF"
+                        cal_tag = "CAL" if self.color_calibration.is_complete() else "HUE"
                         v_summary = (
-                            f"Cube Center: [{est.position[0]:.4f}, {est.position[1]:.4f}, {est.position[2]:.4f}] m\n"
+                            f"Cube Center: [{est.position[0]:.4f}, {est.position[1]:.4f}, {est.position[2]:.4f}] m [{flat_tag} | {cal_tag}]\n"
                             f"Yaw={est.yaw_deg:+.1f} deg | Pitch={est.pitch_deg:+.1f} deg | Roll={est.roll_deg:+.1f} deg | {est_ms:.1f} ms\n"
                             f"Visible Faces ({len(est.visible_faces)}): {faces_str}"
                         )
@@ -1264,7 +1435,8 @@ class StandaloneRealSolver:
         front_f = max(CANONICAL_FACE_ORDER, key=lambda f: float(np.dot(R_cube @ CANONICAL_NORMALS[f], cam_horiz)))
 
         d_cube = R_cube.T @ cam_dir
-        cx, cy, cz = float(d_cube[0]), -float(d_cube[2]), float(d_cube[1])
+        # Right-handed cube local (+X=R, +Z=U, -Y=F) -> CSS 3D (+X=R, -Y=U, +Z=F)
+        cx, cy, cz = float(d_cube[0]), -float(d_cube[2]), -float(d_cube[1])
         ry_deg = -math.degrees(math.atan2(cx, cz))
         rx_deg = math.degrees(math.atan2(cy, math.hypot(cx, cz)))
 
@@ -1334,6 +1506,8 @@ class StandaloneRealSolver:
             "telemetry_summary": telem_summary,
             "cube_state": self._get_cube_state_dict(),
             "hand_eye": self.hand_eye.status_dict(),
+            "color_calibration": self.color_calibration.status_dict(),
+            "camera_settings": self._get_camera_settings_safe(),
             "twist_params": {
                 "layer_grasp_z_mm": round((self.manipulator.z_layer_grasp - self.manipulator.table_z) * 1000.0, 1),
                 "twist_tilt_deg": round(float(self.manipulator.twist_tilt_deg), 1),
@@ -1784,6 +1958,17 @@ class StandaloneRealSolver:
                 self._cube_version += 1
             return {"ok": True, "message": "Cube state cleared (0/54)"}
 
+        if action == "repair_cube_state":
+            with self._state_lock:
+                ok_rep = self.state_aggregator.try_repair_solvability()
+                self._cube_version += 1
+                k_str = self.state_aggregator.get_kociemba_string()
+            if ok_rep and k_str:
+                sol = self._solve_kociemba_string(k_str)
+                n_mv = len(sol.split()) if sol else 0
+                return {"ok": True, "message": f"Piece-level Lab MAP solved valid cube ({n_mv} moves)!"}
+            return {"ok": False, "error": "Need all 54 stickers scanned before auto-fixing parity/colors."}
+
         if action == "set_cube_preset":
             preset = str(params.get("preset", "solved")).strip().lower()
             with self._state_lock:
@@ -1831,23 +2016,140 @@ class StandaloneRealSolver:
                 tot = self.state_aggregator.total_scanned_stickers
             return {"ok": True, "message": f"Set {face}[{idx}] = {ch_norm or 'empty'} ({tot}/54)"}
 
+        if action == "camera_lock_ae_wb":
+            if not self.camera_ready or self.camera is None:
+                return {"ok": False, "error": "RealSense camera is not ready."}
+            lock = bool(params.get("lock", True))
+            if lock and hasattr(self.camera, "lock_exposure_and_wb"):
+                settings = self.camera.lock_exposure_and_wb(
+                    exposure=params.get("exposure"),
+                    gain=params.get("gain"),
+                    white_balance=params.get("white_balance"),
+                )
+                return {
+                    "ok": True,
+                    "message": f"Camera AE/AWB locked (exp={settings.get('exposure')}, gain={settings.get('gain')}, wb={settings.get('white_balance')}K)",
+                    "camera_settings": settings,
+                }
+            if not lock and hasattr(self.camera, "unlock_auto_exposure_and_wb"):
+                settings = self.camera.unlock_auto_exposure_and_wb()
+                return {"ok": True, "message": "Camera AE/AWB restored to AUTO", "camera_settings": settings}
+            return {"ok": False, "error": "Camera backend does not support AE/AWB lock."}
+
+        if action == "color_cal_capture":
+            if not self.camera_ready or self.camera is None or self.pose_estimator is None:
+                return {"ok": False, "error": "RealSense camera is not ready."}
+            color_name = str(params.get("color", "")).strip().capitalize()
+            surface_req = str(params.get("surface", "top")).strip().lower()
+            center_only = bool(params.get("center_only", False))
+            if color_name not in CANONICAL_COLOR_ORDER:
+                return {"ok": False, "error": f"Invalid color: {color_name}"}
+            if surface_req not in ("top", "front"):
+                return {"ok": False, "error": "Surface must be 'top' or 'front'."}
+
+            with self._cam_lock:
+                frames = list(self._recent_frames)[-4:]
+            if not frames:
+                return {"ok": False, "error": "No camera frames buffered yet."}
+
+            collected: List[np.ndarray] = []
+            for rgb_f, dep_f in frames:
+                faces_geo = self.pose_estimator.extract_geometric_faces(rgb_f, dep_f)
+                entry = faces_geo.get(surface_req)
+                if entry is None:
+                    continue
+                if center_only:
+                    collected.append(entry["center_rgb"])
+                else:
+                    collected.extend(entry["rgbs"])
+            if not collected:
+                return {
+                    "ok": False,
+                    "error": f"Could not detect cube '{surface_req}' face in camera view — make sure cube is on the table and unoccluded.",
+                }
+
+            surf_store = "top" if surface_req == "top" else "side"
+            with self._state_lock:
+                added = self.color_calibration.add_samples(
+                    color_name, collected, surface=surf_store, replace_surface=True
+                )
+                self.color_calibration.camera_settings = self._get_camera_settings_safe()
+                auto_saved = False
+                if self.color_calibration.is_complete():
+                    self.color_calibration.save_to_yaml(DEFAULT_SIM2REAL_YAML)
+                    auto_saved = True
+                status = self.color_calibration.status_dict()
+            self.pose_estimator.reset_temporal_filter()
+            save_note = " (auto-saved!)" if auto_saved else ""
+            return {
+                "ok": True,
+                "message": f"Captured {added} {surface_req} sample(s) for {color_name} [{status['quality']}]{save_note}",
+                "color_calibration": status,
+            }
+
+        if action == "color_cal_auto_solved":
+            if not self.camera_ready or self.camera is None:
+                return {"ok": False, "error": "RealSense camera is not ready."}
+            self._auto_lock_camera_for_scan()
+            with self._state_lock:
+                self.color_calibration.reset()
+                self._cal_auto_saved = False
+            with self._hw_lock:
+                self._auto_solve_after_scan = False
+                self.manipulator.start_color_calibration_scan(latest_estimate=self.last_pose_estimate)
+            return {
+                "ok": True,
+                "message": "Started Auto Color Calibration over SOLVED cube (4 frontal views, AE/WB locked)...",
+            }
+
+        if action == "color_cal_save":
+            with self._state_lock:
+                self.color_calibration.camera_settings = self._get_camera_settings_safe()
+                self.color_calibration.save_to_yaml(DEFAULT_SIM2REAL_YAML)
+                status = self.color_calibration.status_dict()
+            return {"ok": True, "message": f"Saved color calibration ({status['quality']}) to solver_sim2real.yaml"}
+
+        if action == "color_cal_reset":
+            with self._state_lock:
+                self.color_calibration.reset()
+                self.color_calibration.save_to_yaml(DEFAULT_SIM2REAL_YAML)
+            if self.pose_estimator is not None:
+                self.pose_estimator.reset_temporal_filter()
+            return {"ok": True, "message": "Reset color calibration (reverted to Hue-first fallback)."}
+
         if action == "scan_full_cube":
+            self._auto_lock_camera_for_scan()
             with self._state_lock:
                 self.state_aggregator.reset()
                 self._cube_version += 1
             with self._hw_lock:
                 self._auto_solve_after_scan = False
-                self.manipulator.start_full_cube_scan(latest_estimate=self.last_pose_estimate)
-            return {"ok": True, "message": "Started autonomous 54-sticker 6-face scan"}
+                self.manipulator.start_full_cube_scan(latest_estimate=self.last_pose_estimate, allow_45_views=True)
+            return {"ok": True, "message": "Started optimal BFS 6-face scan (AE/WB locked)"}
+
+        if action == "scan_missing":
+            self._auto_lock_camera_for_scan()
+            with self._state_lock:
+                missing = self.state_aggregator.get_missing_faces()
+            if not missing:
+                return {"ok": True, "message": "All 6 faces (54/54) are already populated!"}
+            with self._hw_lock:
+                self._auto_solve_after_scan = False
+                self.manipulator.start_full_cube_scan(latest_estimate=self.last_pose_estimate, allow_45_views=True)
+            return {
+                "ok": True,
+                "message": f"Started optimal BFS scan for missing face(s): {', '.join(missing)}",
+            }
 
         if action == "scan_and_solve":
+            self._auto_lock_camera_for_scan()
             with self._state_lock:
                 self.state_aggregator.reset()
                 self._cube_version += 1
             with self._hw_lock:
                 self._auto_solve_after_scan = True
-                self.manipulator.start_full_cube_scan(latest_estimate=self.last_pose_estimate)
-            return {"ok": True, "message": "Started Full Auto Scan & Solve"}
+                self.manipulator.start_full_cube_scan(latest_estimate=self.last_pose_estimate, allow_45_views=True)
+            return {"ok": True, "message": "Started Optimal BFS Scan & Solve (AE/WB locked)"}
 
         if action == "solve_scanned":
             with self._state_lock:

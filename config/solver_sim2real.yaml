@@ -13,7 +13,7 @@ robot:
   base_offset_xyz:
   - 0.0
   - 0.0
-  - -0.20145
+  - -0.19899
   feedback_frequency_hz: 100.0
   command_lifetime_ms: 400
   enable_gas_spring_comp: false
@@ -98,18 +98,18 @@ camera:
   - 0.0
   - 0.0285
   real_extrinsics_T_world_cam:
-  - - -0.014519
-    - 0.7999437
-    - -0.5998994
-    - 0.6419952
-  - - 0.9985343
-    - 0.0428839
-    - 0.0330172
-    - 0.0113833
-  - - 0.0521379
-    - -0.5985407
-    - -0.7993939
-    - 0.3781613
+  - - -0.0153375
+    - 0.8078603
+    - -0.5891744
+    - 0.6250264
+  - - 0.9979736
+    - 0.0487605
+    - 0.0408796
+    - 0.0083341
+  - - 0.0617535
+    - -0.5873535
+    - -0.8069711
+    - 0.3847148
   - - 0.0
     - 0.0
     - 0.0
@@ -121,3 +121,144 @@ remote:
   jpeg_quality: 85
   link_timeout_s: 0.75
   link_estop_s: 2.0
+color_calibration:
+  max_lab_dist: 40.0
+  camera_settings:
+    supported: true
+    locked: true
+    auto_exposure: false
+    exposure: 37.0
+    gain: 32.0
+    auto_white_balance: false
+    white_balance: 4600.0
+  colors:
+    White:
+      lab_all:
+      - 83.258
+      - 12.531
+      - -18.117
+      lab_std:
+      - 4.0
+      - 3.0
+      - 3.0
+      rgb:
+      - 214
+      - 201
+      - 241
+      counts:
+        top: 0
+        side: 54
+        total: 54
+      lab_side:
+      - 83.258
+      - 12.531
+      - -18.117
+    Blue:
+      lab_all:
+      - 40.649
+      - 7.094
+      - -48.688
+      lab_std:
+      - 4.0
+      - 3.0
+      - 3.0
+      rgb:
+      - 0
+      - 97
+      - 177
+      counts:
+        top: 0
+        side: 45
+        total: 45
+      lab_side:
+      - 40.649
+      - 7.094
+      - -48.688
+    Red:
+      lab_all:
+      - 42.755
+      - 63.531
+      - 34.898
+      lab_std:
+      - 4.0
+      - 3.0
+      - 3.0
+      rgb:
+      - 198
+      - 26
+      - 48
+      counts:
+        top: 0
+        side: 54
+        total: 54
+      lab_side:
+      - 42.755
+      - 63.531
+      - 34.898
+    Yellow:
+      lab_all:
+      - 80.542
+      - -3.688
+      - 59.484
+      lab_std:
+      - 4.0
+      - 3.231
+      - 3.0
+      rgb:
+      - 226
+      - 199
+      - 85
+      counts:
+        top: 0
+        side: 54
+        total: 54
+      lab_side:
+      - 80.542
+      - -3.688
+      - 59.484
+    Green:
+      lab_all:
+      - 31.079
+      - -36.258
+      - 23.562
+      lab_std:
+      - 9.475
+      - 4.294
+      - 3.0
+      rgb:
+      - 2
+      - 86
+      - 31
+      counts:
+        top: 108
+        side: 54
+        total: 162
+      lab_top:
+      - 30.322
+      - -35.438
+      - 25.375
+      lab_side:
+      - 50.323
+      - -43.617
+      - 22.0
+    Orange:
+      lab_all:
+      - 44.666
+      - 57.484
+      - 55.656
+      lab_std:
+      - 4.0
+      - 3.0
+      - 3.0
+      rgb:
+      - 199
+      - 48
+      - 6
+      counts:
+        top: 153
+        side: 0
+        total: 153
+      lab_top:
+      - 44.666
+      - 57.484
+      - 55.656

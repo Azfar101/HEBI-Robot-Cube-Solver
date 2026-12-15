@@ -6,6 +6,7 @@ Pure-Physics Manipulation, RealSense RGB-D Perception & Sim-to-Real Solver Packa
 from .cube_pose_estimator import (
     CANONICAL_FACE_COLORS,
     CANONICAL_FACE_ORDER,
+    ColorCalibrationProfile,
     CubePoseEstimate,
     CubeStateAggregator,
     FACE_GRIDS,
@@ -43,6 +44,7 @@ __all__ = [
     "RubiksManipulator",
     "ManipulationAction",
     "RubiksCubePoseEstimator",
+    "ColorCalibrationProfile",
     "CubePoseEstimate",
     "CubeStateAggregator",
     "CANONICAL_FACE_ORDER",

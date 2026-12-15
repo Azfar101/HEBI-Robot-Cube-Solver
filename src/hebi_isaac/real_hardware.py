@@ -413,8 +413,9 @@ class HebiRealRobotBridge:
         # Signed distance away from empty-closed stop toward open stop
         sign_open = 1.0 if self.real_open_pos_rad >= self.real_closed_pos_rad else -1.0
         margin = sign_open * (self._last_real_gripper_pos - self.real_closed_pos_rad)
-        # Empty jaws settle near margin <= 0.045 rad; 57 mm cube stops jaws well above empty-closed
-        min_cube_margin = max(0.045, 0.14 * travel)
+        # Empty jaws settle near margin <= 0.015 rad; a 57 mm cube (including tightly squeezed 2-layer
+        # twist grasps at 40 N where margin ~ +0.036 rad) stops jaws cleanly above 0.022 rad.
+        min_cube_margin = max(0.020, 0.065 * travel)
         max_cube_margin = 0.92 * travel
         if margin < min_cube_margin:
             return False, f"EMPTY (margin={margin:+.3f} rad < {min_cube_margin:.3f})"

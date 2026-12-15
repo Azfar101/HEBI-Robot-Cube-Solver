@@ -299,6 +299,11 @@ class RealSenseHardwareCamera:
 
         self._rs = None
         self._pipeline = None
+        self._color_sensor = None
+        self._exposure_wb_locked: bool = False
+        self._live_exposure_100us: Optional[float] = None
+        self._live_gain: Optional[float] = None
+        self._live_wb: Optional[float] = None
         self._align = None
         self._spatial_filter = None
         self._temporal_filter = None
@@ -327,8 +332,13 @@ class RealSenseHardwareCamera:
         cfg.enable_stream(rs.stream.depth, self.width, self.height, rs.format.z16, self.fps)
 
         profile = self._pipeline.start(cfg)
-        depth_sensor = profile.get_device().first_depth_sensor()
+        dev = profile.get_device()
+        depth_sensor = dev.first_depth_sensor()
         self._depth_scale = float(depth_sensor.get_depth_scale())
+        try:
+            self._color_sensor = dev.first_color_sensor()
+        except Exception:
+            self._color_sensor = None
 
         color_stream = profile.get_stream(rs.stream.color).as_video_stream_profile()
         intr = color_stream.get_intrinsics()
@@ -354,6 +364,165 @@ class RealSenseHardwareCamera:
         for _ in range(15):
             self.capture_rgbd()
         return True
+
+    def get_color_sensor_settings(self) -> dict:
+        """Read current RealSense RGB sensor exposure, gain, and white-balance settings."""
+        out = {
+            "supported": self._color_sensor is not None and self._rs is not None,
+            "locked": bool(self._exposure_wb_locked),
+            "auto_exposure": None,
+            "exposure": None,
+            "gain": None,
+            "auto_white_balance": None,
+            "white_balance": None,
+        }
+        if not out["supported"]:
+            return out
+        rs = self._rs
+        s = self._color_sensor
+        for key, opt in (
+            ("auto_exposure", rs.option.enable_auto_exposure),
+            ("exposure", rs.option.exposure),
+            ("gain", rs.option.gain),
+            ("auto_white_balance", rs.option.enable_auto_white_balance),
+            ("white_balance", rs.option.white_balance),
+        ):
+            try:
+                if s.supports(opt):
+                    val = float(s.get_option(opt))
+                    out[key] = bool(round(val)) if key.startswith("auto_") else round(val, 1)
+            except Exception:
+                pass
+        # While auto-exposure / AWB is enabled, prefer actual live frame metadata over stale manual registers
+        if out["auto_exposure"] is True:
+            if self._live_exposure_100us is not None:
+                out["exposure"] = self._live_exposure_100us
+            if self._live_gain is not None:
+                out["gain"] = self._live_gain
+        if out["auto_white_balance"] is True and self._live_wb is not None:
+            out["white_balance"] = self._live_wb
+        if out["auto_exposure"] is False and out["auto_white_balance"] is False:
+            self._exposure_wb_locked = True
+            out["locked"] = True
+        return out
+
+    def lock_exposure_and_wb(
+        self,
+        exposure: Optional[float] = None,
+        gain: Optional[float] = None,
+        white_balance: Optional[float] = None,
+    ) -> dict:
+        """
+        Freeze RealSense RGB exposure, gain, and white balance WITHOUT overexposing!
+
+        IMPORTANT: On Intel RealSense D435i, `get_option(rs.option.exposure)` returns the stale
+        manual default (166 = 16.6 ms, which blows out indoor scenes to pure white!) while AE is ON.
+        We therefore read `actual_exposure` from live frame metadata, and if metadata is unavailable
+        on the host kernel, we run a fast brightness-matching binary search against the pre-lock
+        auto-exposed frame so the locked image matches the crisp auto-exposure brightness exactly.
+        """
+        if self._color_sensor is None or self._rs is None:
+            return self.get_color_sensor_settings()
+        rs = self._rs
+        s = self._color_sensor
+        cur = self.get_color_sensor_settings()
+
+        # Measure reference luma from the current auto-exposed frame before touching sensor options
+        ref_luma: Optional[float] = None
+        if self._last_rgb is not None:
+            ref_luma = float(np.median(self._last_rgb.mean(axis=2)))
+
+        has_live_meta = self._live_exposure_100us is not None
+        exp_val = float(exposure) if exposure is not None else self._live_exposure_100us
+        gain_val = float(gain) if gain is not None else (self._live_gain if self._live_gain is not None else 32.0)
+        wb_val = float(white_balance) if white_balance is not None else (
+            self._live_wb if self._live_wb is not None else cur.get("white_balance")
+        )
+
+        try:
+            # Lock white balance first (safe; default 4600K is close to indoor neutral white)
+            if s.supports(rs.option.enable_auto_white_balance):
+                s.set_option(rs.option.enable_auto_white_balance, 0.0)
+            if wb_val is not None and s.supports(rs.option.white_balance):
+                rng = s.get_option_range(rs.option.white_balance)
+                s.set_option(rs.option.white_balance, float(np.clip(wb_val, rng.min, rng.max)))
+
+            if s.supports(rs.option.enable_auto_exposure):
+                s.set_option(rs.option.enable_auto_exposure, 0.0)
+
+            exp_rng = s.get_option_range(rs.option.exposure) if s.supports(rs.option.exposure) else None
+            gain_rng = s.get_option_range(rs.option.gain) if s.supports(rs.option.gain) else None
+
+            if exp_val is not None and exp_rng is not None:
+                if gain_rng is not None:
+                    s.set_option(rs.option.gain, float(np.clip(gain_val, gain_rng.min, gain_rng.max)))
+                s.set_option(rs.option.exposure, float(np.clip(exp_val, exp_rng.min, exp_rng.max)))
+                self._exposure_wb_locked = True
+            elif ref_luma is not None and exp_rng is not None:
+                # Frame metadata unavailable -> fast brightness-matching search (never use stale 166 default!)
+                if gain_rng is not None:
+                    s.set_option(rs.option.gain, float(np.clip(32.0, gain_rng.min, gain_rng.max)))
+                lo = max(float(exp_rng.min), 8.0)
+                hi = min(float(exp_rng.max), 220.0)
+                best_exp = 45.0
+                best_err = 999.0
+                import time
+
+                for _ in range(6):
+                    mid = 0.5 * (lo + hi)
+                    s.set_option(rs.option.exposure, mid)
+                    # Wait briefly for sensor & background vision thread to deliver settled frame
+                    prev_rgb = self._last_rgb
+                    time.sleep(0.14)
+                    rgb_t = self._last_rgb
+                    if rgb_t is prev_rgb:
+                        rgb_t, _ = self.capture_rgbd()
+                    if rgb_t is None:
+                        break
+                    cur_luma = float(np.median(rgb_t.mean(axis=2)))
+                    err = abs(cur_luma - ref_luma)
+                    if err < best_err:
+                        best_err = err
+                        best_exp = mid
+                    if err <= 4.0:
+                        break
+                    if cur_luma > ref_luma:
+                        hi = mid
+                    else:
+                        lo = mid
+                s.set_option(rs.option.exposure, best_exp)
+                self._exposure_wb_locked = True
+            else:
+                # Could not determine safe manual exposure -> stay on Auto Exposure rather than overexposing!
+                if s.supports(rs.option.enable_auto_exposure):
+                    s.set_option(rs.option.enable_auto_exposure, 1.0)
+                self._exposure_wb_locked = False
+        except Exception:
+            try:
+                if s.supports(rs.option.enable_auto_exposure):
+                    s.set_option(rs.option.enable_auto_exposure, 1.0)
+                if s.supports(rs.option.enable_auto_white_balance):
+                    s.set_option(rs.option.enable_auto_white_balance, 1.0)
+            except Exception:
+                pass
+            self._exposure_wb_locked = False
+        return self.get_color_sensor_settings()
+
+    def unlock_auto_exposure_and_wb(self) -> dict:
+        """Re-enable RealSense RGB auto-exposure and auto-white-balance."""
+        if self._color_sensor is None or self._rs is None:
+            return self.get_color_sensor_settings()
+        rs = self._rs
+        s = self._color_sensor
+        try:
+            if s.supports(rs.option.enable_auto_exposure):
+                s.set_option(rs.option.enable_auto_exposure, 1.0)
+            if s.supports(rs.option.enable_auto_white_balance):
+                s.set_option(rs.option.enable_auto_white_balance, 1.0)
+            self._exposure_wb_locked = False
+        except Exception:
+            pass
+        return self.get_color_sensor_settings()
 
     def stop(self) -> None:
         if self._pipeline is not None:
@@ -406,6 +575,25 @@ class RealSenseHardwareCamera:
 
             rgb = np.asanyarray(color_frame.get_data(), dtype=np.uint8).copy()
             depth_m = np.asanyarray(depth_frame.get_data(), dtype=np.float32) * float(self._depth_scale)
+            # Capture actual live exposure/gain/WB from frame metadata (get_option returns stale manual default during AE!)
+            if self._rs is not None:
+                rs = self._rs
+                try:
+                    if color_frame.supports_frame_metadata(rs.frame_metadata_value.actual_exposure):
+                        # actual_exposure is in microseconds; rs.option.exposure uses 100-microsecond units
+                        self._live_exposure_100us = round(
+                            float(color_frame.get_frame_metadata(rs.frame_metadata_value.actual_exposure)) / 100.0, 1
+                        )
+                    if color_frame.supports_frame_metadata(rs.frame_metadata_value.gain_level):
+                        self._live_gain = round(
+                            float(color_frame.get_frame_metadata(rs.frame_metadata_value.gain_level)), 1
+                        )
+                    if color_frame.supports_frame_metadata(rs.frame_metadata_value.white_balance):
+                        self._live_wb = round(
+                            float(color_frame.get_frame_metadata(rs.frame_metadata_value.white_balance)), 1
+                        )
+                except Exception:
+                    pass
             self._last_rgb = rgb
             self._last_depth = depth_m
             return rgb, depth_m
