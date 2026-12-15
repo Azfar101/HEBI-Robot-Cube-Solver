@@ -77,8 +77,10 @@ from hebi_isaac.kinematics import (
     load_sim2real_config,
 )
 from hebi_isaac.hand_eye_calibration import (
+    AutoEyeToHandController,
     EyeToHandSession,
     calibrate_table_from_hand_eye,
+    parse_marker_ids,
     save_calibration_to_yaml,
     solve_eye_to_hand,
 )
@@ -458,29 +460,39 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <summary>3. Camera &amp; Table Calibration</summary>
         <div class="subbody">
           <div class="row">
-            <a class="btn btn-sm" href="/calibration_sheet.pdf" target="_blank" style="text-decoration:none;">Print ArUco PDF</a>
-            <button class="btn btn-sm" onclick="api('calibrate_aruco')">Quick Table ArUco</button>
-            <button class="btn btn-sm btn-amber" onclick="api('hand_eye_hold_cube', {hold:true})">Hold Cube (Teach)</button>
-            <button class="btn btn-sm" onclick="api('hand_eye_hold_cube', {hold:false})">Release</button>
+            <button class="btn btn-sm btn-primary" onclick="autoHandEyeHandover()">1. Handover (45&deg;, Open)</button>
+            <button class="btn btn-sm btn-green" onclick="autoHandEyeStart()">2. Clamp &amp; Auto-Calibrate</button>
+            <button class="btn btn-sm btn-amber" onclick="api('hand_eye_auto_stop')">Stop Auto</button>
+            <button class="btn btn-sm" onclick="api('hand_eye_hold_cube', {hold:false})">Release Cube</button>
           </div>
           <div class="row" style="font-size:12px;color:var(--muted);">
-            Cube ID <input id="he_cid" class="num-inp" type="number" value="1" min="0" max="49" style="width:42px;" />
-            <input id="he_cmm" class="num-inp" type="number" value="35" min="15" max="100" step="0.5" style="width:48px;" />mm
-            Table ID <input id="he_tid" class="num-inp" type="number" value="0" min="0" max="49" style="width:42px;" />
-            <input id="he_tmm" class="num-inp" type="number" value="50" min="15" max="150" step="0.5" style="width:48px;" />mm
+            Cube IDs <input id="he_cids" class="num-inp" type="text" value="1,2" style="width:52px;" title="Comma-separated cube ArUco IDs (e.g. 1,2 for Front+Top)" />
+            <input id="he_cmm" class="num-inp" type="number" value="35" min="15" max="100" step="0.5" style="width:46px;" />mm
+            Table ID <input id="he_tid" class="num-inp" type="number" value="0" min="0" max="49" style="width:40px;" />
+            <input id="he_tmm" class="num-inp" type="number" value="50" min="15" max="150" step="0.5" style="width:46px;" />mm
           </div>
-          <div class="row">
-            <button class="btn btn-sm btn-primary" onclick="startHandEye()">Start Eye-to-Hand</button>
-            <button class="btn btn-sm" onclick="api('hand_eye_capture')">Capture</button>
-            <button class="btn btn-sm" onclick="api('hand_eye_undo')">Undo</button>
-            <button class="btn btn-sm" onclick="resetHandEye()">Reset</button>
-            <button class="btn btn-sm" onclick="api('hand_eye_stop')">Exit</button>
-          </div>
-          <div class="row">
-            <button class="btn btn-sm btn-green" onclick="api('hand_eye_solve')">Solve Cam Pose</button>
-            <button class="btn btn-sm btn-green" onclick="calibrateTable()">Calibrate Table &amp; Save</button>
-          </div>
-          <div id="he_box" class="mono">Eye-to-Hand: Idle (0/12 poses)</div>
+          <details class="subsec" style="margin-top:4px;padding-top:5px;">
+            <summary>Manual Teach Calibration &amp; ArUco Tools</summary>
+            <div class="subbody">
+              <div class="row">
+                <a class="btn btn-sm" href="/calibration_sheet.pdf" target="_blank" style="text-decoration:none;">Print ArUco PDF</a>
+                <button class="btn btn-sm" onclick="api('calibrate_aruco')">Quick Table ArUco</button>
+                <button class="btn btn-sm btn-amber" onclick="api('hand_eye_hold_cube', {hold:true})">Hold Cube (Teach)</button>
+              </div>
+              <div class="row">
+                <button class="btn btn-sm btn-primary" onclick="startHandEye()">Start Teach Cal</button>
+                <button class="btn btn-sm" onclick="api('hand_eye_capture')">Capture</button>
+                <button class="btn btn-sm" onclick="api('hand_eye_undo')">Undo</button>
+                <button class="btn btn-sm" onclick="resetHandEye()">Reset</button>
+                <button class="btn btn-sm" onclick="api('hand_eye_stop')">Exit</button>
+              </div>
+              <div class="row">
+                <button class="btn btn-sm btn-green" onclick="api('hand_eye_solve')">Solve Cam Pose</button>
+                <button class="btn btn-sm btn-green" onclick="calibrateTable()">Calibrate Table &amp; Save</button>
+              </div>
+            </div>
+          </details>
+          <div id="he_box" class="mono" style="margin-top:6px;">Eye-to-Hand: Idle (Cube IDs 1,2 | Table ID 0)</div>
         </div>
       </details>
 
@@ -781,12 +793,21 @@ function buildSliders() {
 }
 
 function getCalParams() {
+  const rawIds = (document.getElementById("he_cids").value || "1,2").trim();
+  const firstId = parseInt(rawIds.split(",")[0] || "1", 10);
   return {
-    cube_marker_id: parseInt(document.getElementById("he_cid").value || "1", 10),
+    cube_marker_id: isNaN(firstId) ? 1 : firstId,
+    cube_marker_ids: rawIds,
     cube_marker_mm: parseFloat(document.getElementById("he_cmm").value || "35"),
     table_marker_id: parseInt(document.getElementById("he_tid").value || "0", 10),
     table_marker_mm: parseFloat(document.getElementById("he_tmm").value || "50"),
   };
+}
+function autoHandEyeHandover() {
+  api("hand_eye_auto_handover", getCalParams());
+}
+function autoHandEyeStart() {
+  api("hand_eye_auto_start", getCalParams());
 }
 function startHandEye() {
   api("hand_eye_start", Object.assign(getCalParams(), {hold_cube: true, teach_mode: true}));
@@ -952,19 +973,29 @@ async function refreshStatus() {
     if (s.hand_eye) {
       const h = s.hand_eye;
       if (h.active) document.getElementById("cal_card").open = true;
+      const cids = h.cube_marker_ids || [h.cube_marker_id];
+      const visIds = h.visible_cube_ids || [];
+      const perMap = h.per_marker_samples || {};
+      const perTxt = cids.map((id) => `ID${id}:${perMap[id] || 0}`).join(" ");
+      const visTxt = cids.map((id) => `ID${id}:${visIds.includes(id) ? "OK" : "--"}`).join(" ");
+      const a = s.auto_hand_eye;
+      const modeStr = (a && a.state && a.state !== "IDLE")
+        ? `AUTO (${a.state}${a.waypoint_total ? ` ${Math.min(a.waypoint_idx + 1, a.waypoint_total)}/${a.waypoint_total}` : ""})`
+        : (h.active ? "ACTIVE (Teach)" : "Idle");
       const lines = [
-        `Mode: ${h.active ? "ACTIVE (Auto-Capture)" : "Idle"} | Poses: ${h.num_samples}/${h.target_samples} | Spread R/P/Y: [${h.spread_deg.join(", ")}] deg`,
-        `Markers: Cube ID${h.cube_marker_id} (${h.cube_visible ? "VISIBLE" : "not seen"}) | Table ID${h.table_marker_id} (${h.table_visible ? "VISIBLE" : "not seen"})`,
-        `Hint: ${h.hint}`
+        `Mode: ${modeStr} | Obs: ${h.num_samples} (${perTxt}) | Spread R/P/Y: [${h.spread_deg.join(", ")}] deg`,
+        `Live Markers: Cube [${visTxt}] | Table ID${h.table_marker_id}: ${h.table_visible ? "OK" : "--"}`,
+        `Status: ${(a && a.state && a.state !== "IDLE") ? a.message : h.hint}`
       ];
       if (h.hand_eye) {
         const r = h.hand_eye;
-        lines.push(`Camera Solve [${r.quality}]: ${r.reproj_rmse_px} px | ${r.trans_rmse_mm} mm | ${r.rot_rmse_deg} deg (${r.num_inliers}/${r.num_total} inliers) | Cam XYZ=${JSON.stringify(r.cam_in_base_xyz)}`);
+        const angTxt = r.inter_marker_angle_deg != null ? ` | Face1<->Face2=${r.inter_marker_angle_deg}deg` : "";
+        lines.push(`Camera Solve [${r.quality}]: ${r.reproj_rmse_px} px | ${r.trans_rmse_mm} mm | ${r.rot_rmse_deg} deg${angTxt} (${r.num_inliers}/${r.num_total} inliers)`);
         if (r.warnings && r.warnings.length) lines.push("WARN: " + r.warnings.join(" | "));
       }
       if (h.table) {
         const t = h.table;
-        lines.push(`Table [${t.method}]: Base above table = ${t.base_offset_z_mm} mm | Tilt = ${t.table_tilt_deg} deg` + (t.aruco_vs_depth_mm != null ? ` | Depth check = ${t.aruco_vs_depth_mm} mm` : ""));
+        lines.push(`Table [${t.method}]: BaseZ = ${t.base_offset_z_mm} mm | Tilt = ${t.table_tilt_deg} deg` + (t.aruco_vs_depth_mm != null ? ` | Depth check = ${t.aruco_vs_depth_mm} mm` : ""));
         if (t.warnings && t.warnings.length) lines.push("WARN: " + t.warnings.join(" | "));
       }
       document.getElementById("he_box").textContent = lines.join("\n");
@@ -1642,11 +1673,25 @@ class StandaloneRealSolver:
         self._auto_solve_after_scan: bool = False
         self._cal_auto_saved: bool = False
         self.hand_eye = EyeToHandSession(
-            cube_marker_id=int(cam_cfg.get("cube_aruco_id", 1)),
+            cube_marker_ids=parse_marker_ids(
+                cam_cfg.get("cube_aruco_ids", [int(cam_cfg.get("cube_aruco_id", 1)), 2]),
+                default=(1, 2),
+            ),
             cube_marker_size_m=float(cam_cfg.get("cube_aruco_size_m", 0.035)),
             table_marker_id=int(cam_cfg.get("table_aruco_id", 0)),
             table_marker_size_m=float(cam_cfg.get("aruco_marker_size_m", 0.050)),
             target_samples=12,
+        )
+        self.auto_hand_eye = AutoEyeToHandController(
+            session=self.hand_eye,
+            kinematics=self.kinematics,
+            observe_clear_joints=self.manipulator.observe_clear_joints,
+            nominal_xy=self.manipulator.nominal_xy,
+            table_z=self.manipulator.table_z,
+            safe_vel_limits=self.manipulator.safe_vel_limits,
+            safe_acc_limits=self.manipulator.safe_acc_limits,
+            grip_open_rad=self.manipulator.grip_open_rad,
+            grip_clamp_rad=self.manipulator.grip_full_rad,
         )
 
         self._control_thread: Optional[threading.Thread] = None
@@ -1766,8 +1811,18 @@ class StandaloneRealSolver:
             hz_ema = 0.92 * hz_ema + 0.08 * (1.0 / max(dt, 1e-4))
 
             with self._hw_lock:
-                # 1. Advance active autonomous manipulation trajectory
-                if self.manipulator.is_busy:
+                # 1. Advance active autonomous calibration OR manipulation trajectory
+                if self.auto_hand_eye.is_driving_arm:
+                    q_cmd, qd_cmd, g_cmd = self.auto_hand_eye.step_control(
+                        dt_s=dt,
+                        current_q=self.commanded_q,
+                        current_grip=self.gripper_rad,
+                        grasp_check_cb=self.robot.check_cube_grasped if self.robot.is_connected else None,
+                    )
+                    self.commanded_q = q_cmd.copy()
+                    self.commanded_qd = qd_cmd.copy()
+                    self.gripper_rad = float(g_cmd)
+                elif self.manipulator.is_busy:
                     was_scanning = bool(self.manipulator._scan_mode_active)
                     q_cmd, qd_cmd, g_cmd = self.manipulator.step(
                         dt_s=dt,
@@ -1866,11 +1921,12 @@ class StandaloneRealSolver:
                         c_rpy = None
                         c_conf = 0.0
                     downforce_cur = float(self.manipulator.active_downforce_n) if self.manipulator.is_busy else 0.0
-                    act_label = (
-                        f"{self.manipulator.active_action.value}:{self.manipulator.status_text}"
-                        if self.manipulator.is_busy
-                        else "IDLE"
-                    )
+                    if self.auto_hand_eye.is_driving_arm:
+                        act_label = f"AUTO_HAND_EYE:{self.auto_hand_eye.state.value}"
+                    elif self.manipulator.is_busy:
+                        act_label = f"{self.manipulator.active_action.value}:{self.manipulator.status_text}"
+                    else:
+                        act_label = "IDLE"
                     sample = make_telemetry_sample(
                         q_meas=self.measured_q,
                         q_cmd=self.commanded_q,
@@ -1960,8 +2016,23 @@ class StandaloneRealSolver:
                         kinematics=self.kinematics,
                         robot_connected=rob_conn,
                     )
-                    vis_bgr = self.hand_eye.draw_overlay(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), K_mat, dist_c)
-                    v_summary = f"[Eye-to-Hand Calibration Active]\n{self.hand_eye._status_hint}"
+                    self.auto_hand_eye.on_vision_frame(
+                        cube_dets=self.hand_eye._last_cube_dets,
+                        table_det=self.hand_eye._last_table_det,
+                        depth_m=depth,
+                        K=K_mat,
+                        dist=dist_c,
+                        q_measured=q_meas_cal,
+                    )
+                    banner_ov = (
+                        self.auto_hand_eye.message
+                        if self.auto_hand_eye.state.value != "IDLE"
+                        else None
+                    )
+                    vis_bgr = self.hand_eye.draw_overlay(
+                        cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), K_mat, dist_c, banner_override=banner_ov
+                    )
+                    v_summary = f"[Eye-to-Hand Calibration Active]\n{banner_ov or self.hand_eye._status_hint}"
                 else:
                     t_est = time.perf_counter()
                     est = None
@@ -2344,6 +2415,7 @@ class StandaloneRealSolver:
             "telemetry_summary": telem_summary,
             "cube_state": self._get_cube_state_dict(),
             "hand_eye": self.hand_eye.status_dict(),
+            "auto_hand_eye": self.auto_hand_eye.status_dict(),
             "color_calibration": self.color_calibration.status_dict(),
             "camera_settings": self._get_camera_settings_safe(),
             "recorder": self.recorder.status_dict(),
@@ -2354,6 +2426,69 @@ class StandaloneRealSolver:
                 "grip_force_n": round(float(self.robot.grip_force_n), 1),
             },
         }
+
+    def _solve_hand_eye_internal(self):
+        """Solve 1- or 2-marker Eye-to-Hand camera pose and apply live extrinsics preview."""
+        if not self.camera_ready or self.camera is None:
+            raise RuntimeError("RealSense camera is not ready.")
+        K_mat = self.camera.get_intrinsics_matrix()
+        dist_c = getattr(self.camera, "_dist_coeffs", np.zeros(5, dtype=np.float64))
+        res = solve_eye_to_hand(
+            samples=list(self.hand_eye.samples),
+            K=K_mat,
+            dist_coeffs=dist_c,
+            marker_size_m=self.hand_eye.cube_marker_size_m,
+            min_samples=6,
+        )
+        self.hand_eye.hand_eye_result = res
+        T_world_preview = res.T_base_cam.copy()
+        T_world_preview[2, 3] += float(self.kinematics.base_offset[2])
+        self.camera.set_extrinsics_cam_to_world(T_world_preview)
+        self.kinematics.set_camera_extrinsics(T_world_preview)
+        if self.pose_estimator is not None:
+            self.pose_estimator._refresh_camera_calibration()
+            self.pose_estimator.reset_temporal_filter()
+        return res
+
+    def _calibrate_table_internal(self, close_overlay: bool = True):
+        """Calibrate front table height from Table ArUco ID 0 (or depth fallback), apply live, & save YAML."""
+        if not self.camera_ready or self.camera is None:
+            raise RuntimeError("RealSense camera is not ready.")
+        if self.hand_eye.hand_eye_result is None:
+            raise RuntimeError("Run 'Solve Camera Pose' first before calibrating the table.")
+        with self._cam_lock:
+            frames = list(self._recent_frames)
+        if not frames:
+            raise RuntimeError("No camera frames buffered yet.")
+        K_mat = self.camera.get_intrinsics_matrix()
+        dist_c = getattr(self.camera, "_dist_coeffs", np.zeros(5, dtype=np.float64))
+        tbl = calibrate_table_from_hand_eye(
+            T_base_cam=self.hand_eye.hand_eye_result.T_base_cam,
+            frames=frames,
+            K=K_mat,
+            dist_coeffs=dist_c,
+            table_marker_id=self.hand_eye.table_marker_id,
+            table_marker_size_m=self.hand_eye.table_marker_size_m,
+            allow_depth_fallback=True,
+        )
+        self.hand_eye.table_result = tbl
+        if close_overlay:
+            self.hand_eye.active = False
+        with self._hw_lock:
+            self.robot.hold_gripper_in_teach = False
+            self.kinematics.base_offset[2] = float(tbl.base_offset_z_m)
+        self.camera.set_extrinsics_cam_to_world(tbl.T_world_cam)
+        self.kinematics.set_camera_extrinsics(tbl.T_world_cam)
+        if self.pose_estimator is not None:
+            self.pose_estimator.table_z_m = 0.0
+            self.pose_estimator._refresh_camera_calibration()
+            self.pose_estimator.reset_temporal_filter()
+        save_calibration_to_yaml(
+            yaml_path=DEFAULT_SIM2REAL_YAML,
+            T_world_cam=tbl.T_world_cam,
+            base_offset_z_m=tbl.base_offset_z_m,
+        )
+        return tbl
 
     def handle_api(self, action: str, params: Dict[str, Any]) -> Dict[str, Any]:
         if action == "scan_network":
@@ -2379,6 +2514,7 @@ class StandaloneRealSolver:
 
         if action == "disconnect":
             with self._hw_lock:
+                self.auto_hand_eye.stop("Disconnected")
                 self.manipulator.cancel_all()
                 self.robot.disconnect()
                 msg = self.robot.last_status_message
@@ -2389,6 +2525,8 @@ class StandaloneRealSolver:
             with self._hw_lock:
                 if mode != ControlBridgeMode.SIM_ONLY and not self.robot.is_connected:
                     return {"ok": False, "error": "Connect Arm first before enabling REAL_TO_SIM or SIM_TO_REAL."}
+                if mode != ControlBridgeMode.SIM_TO_REAL and self.auto_hand_eye.is_active:
+                    self.auto_hand_eye.stop(f"Stopped auto-cal on mode change to {mode.value}")
                 if mode == ControlBridgeMode.SIM_TO_REAL:
                     q_now = self.robot.get_real_joint_positions()
                     if q_now is not None:
@@ -2402,6 +2540,7 @@ class StandaloneRealSolver:
             reason = str(params.get("reason", "Manual Soft E-Stop"))
             with self._hw_lock:
                 self._auto_solve_after_scan = False
+                self.auto_hand_eye.stop(f"E-STOP: {reason}")
                 self.manipulator.cancel_all()
                 self.robot.trigger_estop(reason)
                 msg = self.robot.last_status_message
@@ -2450,22 +2589,112 @@ class StandaloneRealSolver:
                 "T_world_cam": T.tolist(),
             }
 
+        if action == "hand_eye_auto_handover":
+            if not self.camera_ready or self.camera is None:
+                return {"ok": False, "error": "RealSense camera is not ready."}
+            cids = parse_marker_ids(
+                params.get("cube_marker_ids", params.get("cube_marker_id", self.hand_eye.cube_marker_ids)),
+                default=(1, 2),
+            )
+            cmm = float(params.get("cube_marker_mm", self.hand_eye.cube_marker_size_m * 1000.0))
+            tid = int(params.get("table_marker_id", self.hand_eye.table_marker_id))
+            tmm = float(params.get("table_marker_mm", self.hand_eye.table_marker_size_m * 1000.0))
+            self.hand_eye.cube_marker_ids = cids
+            self.hand_eye.cube_marker_size_m = cmm / 1000.0
+            self.hand_eye.table_marker_id = tid
+            self.hand_eye.table_marker_size_m = tmm / 1000.0
+
+            with self._hw_lock:
+                if not self.robot.is_connected:
+                    return {"ok": False, "error": "Connect Arm first before moving to Handover Pose."}
+                if self.robot.mode != ControlBridgeMode.SIM_TO_REAL:
+                    return {"ok": False, "error": "Switch to SIM_TO_REAL mode first so the arm can move safely to the 45-deg Handover Pose."}
+                self.manipulator.cancel_all()
+                q_now = self.robot.get_real_joint_positions()
+                if q_now is not None:
+                    self.commanded_q = q_now.copy()
+                    self.measured_q = q_now.copy()
+                    self.commanded_qd[:] = 0.0
+                self.auto_hand_eye.start_handover(self.commanded_q, self.gripper_rad)
+            return {
+                "ok": True,
+                "message": f"Moving to 45-deg Handover Pose (jaws open). Place 2-sticker cube (IDs {cids}) & click '2. Clamp & Auto-Calibrate'.",
+            }
+
+        if action == "hand_eye_auto_start":
+            if not self.camera_ready or self.camera is None:
+                return {"ok": False, "error": "RealSense camera is not ready."}
+            cids = parse_marker_ids(
+                params.get("cube_marker_ids", params.get("cube_marker_id", self.hand_eye.cube_marker_ids)),
+                default=(1, 2),
+            )
+            cmm = float(params.get("cube_marker_mm", self.hand_eye.cube_marker_size_m * 1000.0))
+            tid = int(params.get("table_marker_id", self.hand_eye.table_marker_id))
+            tmm = float(params.get("table_marker_mm", self.hand_eye.table_marker_size_m * 1000.0))
+            self.hand_eye.cube_marker_ids = cids
+            self.hand_eye.cube_marker_size_m = cmm / 1000.0
+            self.hand_eye.table_marker_id = tid
+            self.hand_eye.table_marker_size_m = tmm / 1000.0
+
+            with self._hw_lock:
+                if not self.robot.is_connected:
+                    return {"ok": False, "error": "Connect Arm first before starting Auto Eye-to-Hand calibration."}
+                if self.robot.mode != ControlBridgeMode.SIM_TO_REAL:
+                    # Smoothly promote from REAL_TO_SIM (if user positioned arm manually) to SIM_TO_REAL at current pose
+                    if self.robot.mode == ControlBridgeMode.REAL_TO_SIM:
+                        q_now = self.robot.get_real_joint_positions()
+                        if q_now is not None:
+                            self.commanded_q = q_now.copy()
+                            self.measured_q = q_now.copy()
+                            self.commanded_qd[:] = 0.0
+                        self.robot.mode = ControlBridgeMode.SIM_TO_REAL
+                        self.robot.hold_gripper_in_teach = False
+                        self.robot.last_status_message = "Active Mode: SIM_TO_REAL (Auto Eye-to-Hand)"
+                    else:
+                        return {"ok": False, "error": "Switch to SIM_TO_REAL (or REAL_TO_SIM) mode first."}
+                else:
+                    q_now = self.robot.get_real_joint_positions()
+                    if q_now is not None:
+                        self.commanded_q = q_now.copy()
+                        self.measured_q = q_now.copy()
+                        self.commanded_qd[:] = 0.0
+                self.manipulator.cancel_all()
+                self.auto_hand_eye.start_auto_sweep(
+                    current_q=self.commanded_q,
+                    current_grip=self.gripper_rad,
+                    on_solve_camera=self._solve_hand_eye_internal,
+                    on_calibrate_table=lambda: self._calibrate_table_internal(close_overlay=False),
+                )
+            return {
+                "ok": True,
+                "message": f"Started Autonomous 2-Marker Eye-to-Hand Calibration (Cube IDs {cids}, Table ID {tid})!",
+            }
+
+        if action == "hand_eye_auto_stop":
+            with self._hw_lock:
+                self.auto_hand_eye.stop("Auto Eye-to-Hand stopped (holding cube safely — click Release when ready).")
+            return {"ok": True, "message": "Stopped Autonomous Eye-to-Hand calibration (cube still held safely)."}
+
         if action == "hand_eye_start":
             if not self.camera_ready or self.camera is None:
                 return {"ok": False, "error": "RealSense camera is not ready."}
-            cid = int(params.get("cube_marker_id", self.hand_eye.cube_marker_id))
+            cids = parse_marker_ids(
+                params.get("cube_marker_ids", params.get("cube_marker_id", self.hand_eye.cube_marker_ids)),
+                default=(1, 2),
+            )
             cmm = float(params.get("cube_marker_mm", self.hand_eye.cube_marker_size_m * 1000.0))
             tid = int(params.get("table_marker_id", self.hand_eye.table_marker_id))
             tmm = float(params.get("table_marker_mm", self.hand_eye.table_marker_size_m * 1000.0))
             hold_cube = bool(params.get("hold_cube", True))
             teach_mode = bool(params.get("teach_mode", True))
 
-            self.hand_eye.cube_marker_id = cid
+            self.hand_eye.cube_marker_ids = cids
             self.hand_eye.cube_marker_size_m = cmm / 1000.0
             self.hand_eye.table_marker_id = tid
             self.hand_eye.table_marker_size_m = tmm / 1000.0
 
             with self._hw_lock:
+                self.auto_hand_eye.stop("Switched to Manual Teach Calibration")
                 self.manipulator.cancel_all()
                 if not self.robot.is_connected:
                     ok = self.robot.connect(align_to_pose=None)
@@ -2486,7 +2715,7 @@ class StandaloneRealSolver:
             self.hand_eye.auto_capture = True
             return {
                 "ok": True,
-                "message": f"Eye-to-Hand active (Cube ID {cid}, {cmm:.0f} mm). Move arm in Teach mode & pause at ~12 angles.",
+                "message": f"Eye-to-Hand Teach active (Cube IDs {cids}, {cmm:.0f} mm). Move arm in Teach mode & pause at ~12 angles.",
             }
 
         if action == "hand_eye_hold_cube":
@@ -2498,9 +2727,12 @@ class StandaloneRealSolver:
                         return {"ok": False, "error": f"Connect arm first: {self.robot.last_status_message}"}
                 if self.robot.mode == ControlBridgeMode.SIM_ONLY:
                     self.robot.mode = ControlBridgeMode.REAL_TO_SIM
+                if not hold and self.auto_hand_eye.state.value in ("DONE_HOLDING_CUBE", "ERROR", "WAITING_FOR_CUBE"):
+                    self.auto_hand_eye.stop("Cube released — calibration complete.")
+                    self.hand_eye.active = False
                 self.gripper_rad = 0.53 if hold else 0.02
-                self.robot.hold_gripper_in_teach = True
-            return {"ok": True, "message": "Gripper clamping cube (-5 Nm) in Teach mode." if hold else "Gripper opened (+1 Nm)."}
+                self.robot.hold_gripper_in_teach = True if self.robot.mode == ControlBridgeMode.REAL_TO_SIM else False
+            return {"ok": True, "message": "Gripper clamping cube (-5 Nm)." if hold else "Gripper opened (+1 Nm)."}
 
         if action == "hand_eye_capture":
             if not self.camera_ready or self.camera is None:
@@ -2532,8 +2764,15 @@ class StandaloneRealSolver:
             return {"ok": True, "message": f"Removed last pose ({len(self.hand_eye.samples)} remaining)."}
 
         if action == "hand_eye_reset":
+            self.auto_hand_eye.stop("Reset calibration poses")
+            cids = (
+                parse_marker_ids(params["cube_marker_ids"], default=(1, 2))
+                if "cube_marker_ids" in params
+                else None
+            )
             self.hand_eye.reset(
-                cube_marker_id=params.get("cube_marker_id"),
+                cube_marker_id=params.get("cube_marker_id") if cids is None else None,
+                cube_marker_ids=cids,
                 cube_marker_size_m=(float(params["cube_marker_mm"]) / 1000.0) if "cube_marker_mm" in params else None,
                 table_marker_id=params.get("table_marker_id"),
                 table_marker_size_m=(float(params["table_marker_mm"]) / 1000.0) if "table_marker_mm" in params else None,
@@ -2541,6 +2780,7 @@ class StandaloneRealSolver:
             return {"ok": True, "message": "Cleared all Eye-to-Hand calibration poses."}
 
         if action == "hand_eye_stop":
+            self.auto_hand_eye.stop("Exited calibration mode")
             self.hand_eye.active = False
             with self._hw_lock:
                 self.robot.hold_gripper_in_teach = False
@@ -2549,32 +2789,20 @@ class StandaloneRealSolver:
         if action == "hand_eye_solve":
             if not self.camera_ready or self.camera is None:
                 return {"ok": False, "error": "RealSense camera is not ready."}
-            K_mat = self.camera.get_intrinsics_matrix()
-            dist_c = getattr(self.camera, "_dist_coeffs", np.zeros(5, dtype=np.float64))
             try:
-                res = solve_eye_to_hand(
-                    samples=self.hand_eye.samples,
-                    K=K_mat,
-                    dist_coeffs=dist_c,
-                    marker_size_m=self.hand_eye.cube_marker_size_m,
-                    min_samples=6,
-                )
+                res = self._solve_hand_eye_internal()
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
-            self.hand_eye.hand_eye_result = res
-            # Preview updated camera pose using current base_offset_z until Step 4 calibrates table
-            T_world_preview = res.T_base_cam.copy()
-            T_world_preview[2, 3] += float(self.kinematics.base_offset[2])
-            self.camera.set_extrinsics_cam_to_world(T_world_preview)
-            self.kinematics.set_camera_extrinsics(T_world_preview)
-            if self.pose_estimator is not None:
-                self.pose_estimator._refresh_camera_calibration()
-                self.pose_estimator.reset_temporal_filter()
+            ang_note = (
+                f", Face1<->Face2={res.inter_marker_normal_angle_deg:.1f} deg"
+                if res.inter_marker_normal_angle_deg is not None
+                else ""
+            )
             return {
                 "ok": True,
                 "message": (
                     f"Solved [{res.quality}]! Reproj={res.reproj_rmse_px:.2f} px | "
-                    f"Consistency={res.trans_rmse_mm:.1f} mm, {res.rot_rmse_deg:.2f} deg "
+                    f"Consistency={res.trans_rmse_mm:.1f} mm, {res.rot_rmse_deg:.2f} deg{ang_note} "
                     f"({res.num_inliers}/{res.num_total} inliers). Now lay Table ID {self.hand_eye.table_marker_id} flat and click Calibrate Table."
                 ),
                 "result": self.hand_eye.status_dict().get("hand_eye"),
@@ -2589,43 +2817,10 @@ class StandaloneRealSolver:
             tmm = float(params.get("table_marker_mm", self.hand_eye.table_marker_size_m * 1000.0))
             self.hand_eye.table_marker_id = tid
             self.hand_eye.table_marker_size_m = tmm / 1000.0
-
-            with self._cam_lock:
-                frames = list(self._recent_frames)
-            if not frames:
-                return {"ok": False, "error": "No camera frames buffered yet."}
-            K_mat = self.camera.get_intrinsics_matrix()
-            dist_c = getattr(self.camera, "_dist_coeffs", np.zeros(5, dtype=np.float64))
             try:
-                tbl = calibrate_table_from_hand_eye(
-                    T_base_cam=self.hand_eye.hand_eye_result.T_base_cam,
-                    frames=frames,
-                    K=K_mat,
-                    dist_coeffs=dist_c,
-                    table_marker_id=tid,
-                    table_marker_size_m=tmm / 1000.0,
-                    allow_depth_fallback=True,
-                )
+                tbl = self._calibrate_table_internal(close_overlay=True)
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
-
-            self.hand_eye.table_result = tbl
-            self.hand_eye.active = False
-            with self._hw_lock:
-                self.robot.hold_gripper_in_teach = False
-                self.kinematics.base_offset[2] = float(tbl.base_offset_z_m)
-            self.camera.set_extrinsics_cam_to_world(tbl.T_world_cam)
-            self.kinematics.set_camera_extrinsics(tbl.T_world_cam)
-            if self.pose_estimator is not None:
-                self.pose_estimator.table_z_m = 0.0
-                self.pose_estimator._refresh_camera_calibration()
-                self.pose_estimator.reset_temporal_filter()
-
-            save_calibration_to_yaml(
-                yaml_path=DEFAULT_SIM2REAL_YAML,
-                T_world_cam=tbl.T_world_cam,
-                base_offset_z_m=tbl.base_offset_z_m,
-            )
             cam_w = tbl.T_world_cam[:3, 3]
             return {
                 "ok": True,
@@ -2768,6 +2963,7 @@ class StandaloneRealSolver:
         if action == "cancel_action":
             with self._hw_lock:
                 self._auto_solve_after_scan = False
+                self.auto_hand_eye.stop("Cancelled by user")
                 self.manipulator.cancel_all()
             return {"ok": True, "message": "Cancelled active action"}
 
