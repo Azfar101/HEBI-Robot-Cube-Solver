@@ -1,0 +1,143 @@
+{
+  "mock_mode": 0,
+  "control_hz": 100.0,
+  "robot_config": {
+    "base_offset_xyz": [
+      0.0,
+      0.0,
+      -0.19899
+    ],
+    "gas_spring_enabled": 0,
+    "joint_names": [
+      "J1_base",
+      "J2_shoulder",
+      "J3_elbow",
+      "J4_wrist1",
+      "J6_wrist3"
+    ]
+  },
+  "camera_intrinsics_K": [
+    [
+      604.915466,
+      0.0,
+      319.137939
+    ],
+    [
+      0.0,
+      604.376526,
+      235.448975
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "camera_dist_coeffs": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "camera_extrinsics_T_world_cam": [
+    [
+      -0.015338,
+      0.80786,
+      -0.589174,
+      0.625026
+    ],
+    [
+      0.997974,
+      0.04876,
+      0.04088,
+      0.008334
+    ],
+    [
+      0.061754,
+      -0.587353,
+      -0.806971,
+      0.384715
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "camera_width": 640,
+  "camera_height": 480,
+  "camera_fps": 30,
+  "initial_kociemba": "FUUFUBLLBRRFRRFUUFDFUDFUDLLRDFBDFBDDDDBLLBLLBRBLRBURRU",
+  "initial_cube_pose": {
+    "pos": [
+      0.37974,
+      0.013497,
+      0.0285
+    ],
+    "quat_wxyz": [
+      0.0,
+      -0.317934,
+      0.948113,
+      0.0
+    ]
+  },
+  "session_id": "run_20261215_132638",
+  "created_at_iso": "2026-12-15T13:26:38",
+  "scanned_kociemba": "FUUFUBLLBRRFRRFUUFDFUDFUDLLRDFBDFBDDDDBLLBLLBRBLRBURRU",
+  "final_kociemba": "UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB",
+  "completed_moves": [
+    "R",
+    "L",
+    "D'",
+    "F'"
+  ],
+  "duration_s": 220.481,
+  "num_samples": 9882,
+  "num_frames": 3295,
+  "events": [
+    {
+      "t_s": 0.003,
+      "kind": "recording_started",
+      "detail": "mode=SIM_TO_REAL"
+    },
+    {
+      "t_s": 54.5055,
+      "kind": "scan_complete",
+      "detail": "FUUFUBLLBRRFRRFUUFDFUDFUDLLRDFBDFBDDDDBLLBLLBRBLRBURRU"
+    },
+    {
+      "t_s": 94.1036,
+      "kind": "move_done",
+      "detail": "R"
+    },
+    {
+      "t_s": 143.9105,
+      "kind": "move_done",
+      "detail": "L"
+    },
+    {
+      "t_s": 183.1126,
+      "kind": "move_done",
+      "detail": "D'"
+    },
+    {
+      "t_s": 214.6821,
+      "kind": "move_done",
+      "detail": "F'"
+    },
+    {
+      "t_s": 220.4813,
+      "kind": "recording_stopped",
+      "detail": ""
+    }
+  ],
+  "summary": {
+    "rms_tracking_err_deg": 1.679999,
+    "max_tracking_err_deg": 20.811879,
+    "peak_abs_effort_nm": 8.585376,
+    "max_temp_c": null,
+    "mean_bus_voltage_v": 35.84992
+  }
+}

@@ -45,6 +45,8 @@ from .realsense_camera import RealSenseHardwareCamera, StationaryRealSenseCamera
 from .remote_bridge import RemoteHardwareClient, RemoteHebiRobotBridge, RemoteRealSenseCamera
 from .remote_protocol import DEFAULT_BRIDGE_PORT
 from .rubiks_cube import RubiksCube, SOLVED_KOCIEMBA_STRING
+from .session_recorder import DEFAULT_RECORDINGS_DIR, list_recordings, render_transition_video
+from .sim_replay import IsaacSimReplayController
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent.parent
 URDF_PATH = WORKSPACE_ROOT / "assets" / "urdf" / "A-2085-05G.urdf"
@@ -327,6 +329,7 @@ class HebiIsaacSimulation:
         self.pose_visualizer: CubePoseVisualizer = CubePoseVisualizer()
         self.last_pose_estimate: Optional[CubePoseEstimate] = None
         self.continuous_vision_tracking: bool = True
+        self.replay_controller: IsaacSimReplayController = IsaacSimReplayController(self)
 
         # UI widget handles
         self._ui_window = None
@@ -344,6 +347,9 @@ class HebiIsaacSimulation:
         self._full_scan_status_label = None
         self._unwrapped_net_label = None
         self._camera_image_provider = None
+        self._replay_session_field = None
+        self._replay_status_label = None
+        self._replay_sync_cube_cb = None
         self._suppress_ui_callbacks = False
 
     def setup_scene(self) -> None:
@@ -810,8 +816,12 @@ class HebiIsaacSimulation:
         if self.rubiks_cube is not None:
             self.rubiks_cube.update(dt_s=dt_s)
 
-        # 2. Active physical robot manipulation trajectory
-        if self.rubiks_manipulator is not None and self.rubiks_manipulator.is_busy:
+        # 2. Recorded session reconstruction in Isaac Sim (if active)
+        if self.replay_controller.step_pre_physics(dt_s):
+            pass
+
+        # 3. Active physical robot manipulation trajectory
+        elif self.rubiks_manipulator is not None and self.rubiks_manipulator.is_busy:
             q_cmd, qd_cmd, g_cmd = self.rubiks_manipulator.step(
                 dt_s=dt_s,
                 current_joints=self.commanded_arm_joints,
@@ -906,13 +916,20 @@ class HebiIsaacSimulation:
         self.articulation.set_dof_position_targets([full_targets])
 
         self._step_counter += 1
-        if self.continuous_vision_tracking and (self._step_counter % 4 == 0):
+        if self.continuous_vision_tracking and (self._step_counter % 4 == 0) and not self.replay_controller.active:
             if not (self.rubiks_manipulator is not None and self.rubiks_manipulator.is_busy):
                 self.estimate_cube_pose_from_camera()
 
         if not self.headless and (self._step_counter % 6 == 0):
             self._ensure_parent_gizmo_selected_if_child_clicked()
             self._update_telemetry_ui()
+
+    def post_render_step(self, dt_s: float = SIM_FRAME_DT_S) -> None:
+        """Called right after `sim_app.update()` so RTX RealSense captures match the latest rendered state."""
+        if self.replay_controller.active:
+            self.replay_controller.step_post_render(dt_s)
+            if not self.headless and self._replay_status_label is not None:
+                self._replay_status_label.text = self.replay_controller.status_text
 
     # ------------------------------------------------------------------
     # Docked Control Center UI
@@ -1126,6 +1143,82 @@ class HebiIsaacSimulation:
                         style={"font_size": 11, "color": 0xFFDDDD88},
                     )
 
+                    ui.Separator(height=6)
+                    with ui.CollapsableFrame("10. Recorded Run Reconstruction & POV Video", collapsed=True):
+                        with ui.VStack(spacing=5, style={"margin": 4}):
+                            self._replay_status_label = ui.Label(
+                                "Replay: Idle (pick or enter a session in recordings/)",
+                                word_wrap=True,
+                                style={"color": 0xFF88DDFF},
+                            )
+                            recs = list_recordings(DEFAULT_RECORDINGS_DIR)
+                            latest_sid = recs[0]["session_id"] if recs else ""
+                            with ui.HStack(height=24, spacing=6):
+                                ui.Label("Session ID:", width=80)
+                                sf = ui.StringField()
+                                sf.model.set_value(latest_sid)
+                                self._replay_session_field = sf.model
+                                ui.Button("Latest", width=60, clicked_fn=self._on_pick_latest_recording)
+                            with ui.HStack(height=24, spacing=6):
+                                cb_sync = ui.CheckBox(width=24)
+                                cb_sync.model.set_value(False)
+                                self._replay_sync_cube_cb = cb_sync.model
+                                ui.Label("Sync Tabletop Cube Pose (when open)", width=260)
+                            with ui.HStack(height=28, spacing=6):
+                                ui.Button("Replay (POV Sync)", clicked_fn=lambda: self._on_start_replay("measured"))
+                                ui.Button("Replay (Physics Cmd)", clicked_fn=lambda: self._on_start_replay("command"))
+                                ui.Button("Stop Replay", clicked_fn=self._on_stop_replay)
+                            with ui.HStack(height=28, spacing=6):
+                                ui.Button("Export Transition Video (Showcase)", clicked_fn=self._on_export_transition_video)
+
+    def _on_pick_latest_recording(self) -> None:
+        recs = list_recordings(DEFAULT_RECORDINGS_DIR)
+        if recs and self._replay_session_field is not None:
+            self._replay_session_field.set_value(recs[0]["session_id"])
+            if self._replay_status_label is not None:
+                self._replay_status_label.text = f"Selected latest: {recs[0]['session_id']} ({len(recs)} saved)"
+        elif self._replay_status_label is not None:
+            self._replay_status_label.text = "No saved recordings found in recordings/."
+
+    def _on_start_replay(self, mode: str) -> None:
+        sid = self._replay_session_field.get_value_as_string().strip() if self._replay_session_field is not None else ""
+        if not sid:
+            if self._replay_status_label is not None:
+                self._replay_status_label.text = "Enter or pick a recording session ID first."
+            return
+        sync_cube = bool(self._replay_sync_cube_cb.get_value_as_bool()) if self._replay_sync_cube_cb is not None else False
+        try:
+            info = self.replay_controller.load(
+                DEFAULT_RECORDINGS_DIR / sid,
+                replay_mode=mode,
+                sync_cube_tabletop=sync_cube,
+                switch_viewport_to_realsense=True,
+            )
+            if self._replay_status_label is not None:
+                self._replay_status_label.text = (
+                    f"Replaying {info['session_id']} ({info['replay_mode']}) | {info['duration_s']:.1f}s"
+                )
+        except Exception as exc:
+            if self._replay_status_label is not None:
+                self._replay_status_label.text = f"Replay error: {exc}"
+
+    def _on_stop_replay(self) -> None:
+        self.replay_controller.stop()
+        if self._replay_status_label is not None:
+            self._replay_status_label.text = self.replay_controller.status_text
+
+    def _on_export_transition_video(self) -> None:
+        sid = self._replay_session_field.get_value_as_string().strip() if self._replay_session_field is not None else ""
+        if not sid:
+            return
+        try:
+            out = render_transition_video(DEFAULT_RECORDINGS_DIR / sid, style="showcase", show_hud=True)
+            if self._replay_status_label is not None:
+                self._replay_status_label.text = f"Exported: {out}"
+        except Exception as exc:
+            if self._replay_status_label is not None:
+                self._replay_status_label.text = f"Export error: {exc}"
+
     # ------------------------------------------------------------------
     # UI & Action Handlers
     # ------------------------------------------------------------------
@@ -1169,15 +1262,24 @@ class HebiIsaacSimulation:
         if self._hw_status_label is not None:
             self._hw_status_label.text = f"Hardware: {self.hardware_bridge.last_status_message}"
 
+        if self._replay_status_label is not None and self.replay_controller.active:
+            self._replay_status_label.text = self.replay_controller.status_text
+
     def _on_connect_real_arm(self) -> None:
         self.hardware_bridge.connect(kinematics=self.kinematics, align_to_pose=self.commanded_arm_joints)
         if self._hw_status_label is not None:
             self._hw_status_label.text = f"Hardware: {self.hardware_bridge.last_status_message}"
 
+        if self._replay_status_label is not None and self.replay_controller.active:
+            self._replay_status_label.text = self.replay_controller.status_text
+
     def _on_disconnect_real_arm(self) -> None:
         self.hardware_bridge.disconnect()
         if self._hw_status_label is not None:
             self._hw_status_label.text = f"Hardware: {self.hardware_bridge.last_status_message}"
+
+        if self._replay_status_label is not None and self.replay_controller.active:
+            self._replay_status_label.text = self.replay_controller.status_text
 
     def _on_trigger_estop(self) -> None:
         if self.rubiks_manipulator is not None:
@@ -1186,10 +1288,16 @@ class HebiIsaacSimulation:
         if self._hw_status_label is not None:
             self._hw_status_label.text = f"Hardware: {self.hardware_bridge.last_status_message}"
 
+        if self._replay_status_label is not None and self.replay_controller.active:
+            self._replay_status_label.text = self.replay_controller.status_text
+
     def _on_clear_estop(self) -> None:
         self.hardware_bridge.clear_estop()
         if self._hw_status_label is not None:
             self._hw_status_label.text = f"Hardware: {self.hardware_bridge.last_status_message}"
+
+        if self._replay_status_label is not None and self.replay_controller.active:
+            self._replay_status_label.text = self.replay_controller.status_text
 
     def _on_gas_spring_toggled(self, enabled: bool) -> None:
         self.kinematics.enable_gas_spring_comp = bool(enabled)
@@ -1210,6 +1318,9 @@ class HebiIsaacSimulation:
             self.hardware_bridge.last_status_message = f"Active Bridge Mode: {mode.value}"
         if self._hw_status_label is not None:
             self._hw_status_label.text = f"Hardware: {self.hardware_bridge.last_status_message}"
+
+        if self._replay_status_label is not None and self.replay_controller.active:
+            self._replay_status_label.text = self.replay_controller.status_text
 
     def _on_cancel_manipulation(self) -> None:
         if self.rubiks_manipulator is not None:
@@ -1384,6 +1495,9 @@ class HebiIsaacSimulation:
 
         if self._hw_status_label is not None:
             self._hw_status_label.text = f"Hardware: {self.hardware_bridge.last_status_message}"
+
+        if self._replay_status_label is not None and self.replay_controller.active:
+            self._replay_status_label.text = self.replay_controller.status_text
 
         if self._rubiks_status_label is not None and self.rubiks_cube is not None:
             c_pos = self.rubiks_cube.get_cube_center_world()

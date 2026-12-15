@@ -188,14 +188,21 @@ def run_simulation(
     real_camera: bool = False,
     remote_host: str | None = None,
     remote_port: int = 8765,
+    replay_dir: str | None = None,
+    replay_mode: str = "measured",
+    headless_replay: bool = False,
+    transition_style: str = "showcase",
+    show_hud: bool = True,
+    sync_cube_tabletop: bool = False,
 ) -> int:
     _disable_windows_console_quickedit()
 
     from isaacsim import SimulationApp
 
+    is_headless = bool(headless_test or headless_replay)
     sim_app = SimulationApp(
         {
-            "headless": bool(headless_test),
+            "headless": is_headless,
             "width": 1600,
             "height": 950,
             "window_width": 1680,
@@ -222,8 +229,8 @@ def run_simulation(
 
         sim = HebiIsaacSimulation(
             sim_app,
-            headless=headless_test,
-            show_target_gizmo=(not headless_test and not hide_gizmo),
+            headless=is_headless,
+            show_target_gizmo=(not is_headless and not hide_gizmo),
             use_real_camera=real_camera,
             remote_host=remote_host,
             remote_port=remote_port,
@@ -542,6 +549,36 @@ def run_simulation(
             print("=" * 76)
             return 0
 
+        if replay_dir:
+            info = sim.replay_controller.load(
+                replay_dir,
+                replay_mode=replay_mode,
+                sync_cube_tabletop=sync_cube_tabletop,
+                switch_viewport_to_realsense=True,
+            )
+            print("=" * 72)
+            print(f"[Replay] Loaded {info['session_id']} ({info['replay_mode']}) | {info['duration_s']:.2f}s | {info['num_frames']} frames")
+            print("=" * 72)
+            # Warm up RTX sensor & PhysX for 5 frames so first captured POV frame is crisp
+            for _ in range(5):
+                sim.step_control()
+                sim_app.update()
+            if headless_replay:
+                while sim.replay_controller.active:
+                    sim.step_control()
+                    sim_app.update()
+                    sim.post_render_step()
+                from hebi_isaac.session_recorder import render_transition_video
+                metrics = sim.replay_controller._last_metrics
+                if transition_style != "showcase" or not show_hud:
+                    render_transition_video(
+                        sim.replay_controller.session_dir,
+                        style=transition_style,
+                        show_hud=show_hud,
+                    )
+                print(f"[Replay] Complete! Metrics: {metrics}", flush=True)
+                return 0
+
         # Interactive GUI Loop
         print("\n" + "=" * 72)
         print("HEBI A-2085-05G Pure-Physics Rubik's Solver is running!")
@@ -553,6 +590,7 @@ def run_simulation(
         while sim_app.is_running():
             sim.step_control()
             sim_app.update()
+            sim.post_render_step()
             frame_count += 1
             if max_frames > 0 and frame_count >= max_frames:
                 print(f"[OK] Interactive GUI smoke test completed ({frame_count} frames rendered).")
@@ -594,6 +632,12 @@ def main() -> int:
     parser.add_argument("--remote-port", type=int, default=8765, help="WebSocket port for Ubuntu robot_agent.py (default: 8765)")
     parser.add_argument("--max-frames", type=int, default=0, help="Optional frame limit for automated GUI smoke testing")
     parser.add_argument("--hide-gizmo", action="store_true", help="Hide 3D target gizmo meshes from viewport")
+    parser.add_argument("--replay", type=str, default=None, help="Reconstruct a saved recording folder in Isaac Sim")
+    parser.add_argument("--replay-mode", type=str, default="measured", choices=["measured", "command"], help="Replay measured joints (POV sync) or commanded joints (physics eval)")
+    parser.add_argument("--headless-replay", action="store_true", help="Run recording reconstruction headlessly, export sim POV frames, metrics, and transition video")
+    parser.add_argument("--transition-style", type=str, default="showcase", choices=["showcase", "wipe", "diagonal", "split", "crossfade"], help="Seamless transition video style")
+    parser.add_argument("--no-hud", action="store_true", help="Export clean transition video without telemetry HUD sidebar")
+    parser.add_argument("--sync-cube", action="store_true", help="Sync resting tabletop cube pose during open-gripper measured replay")
     args = parser.parse_args()
 
     if args.scan_only:
@@ -613,6 +657,12 @@ def main() -> int:
         real_camera=args.real_camera,
         remote_host=args.remote_host,
         remote_port=args.remote_port,
+        replay_dir=args.replay,
+        replay_mode=args.replay_mode,
+        headless_replay=args.headless_replay,
+        transition_style=args.transition_style,
+        show_hud=not args.no_hud,
+        sync_cube_tabletop=args.sync_cube,
     )
 
 

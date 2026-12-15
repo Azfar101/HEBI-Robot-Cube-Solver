@@ -59,8 +59,9 @@ if [[ "$OPEN_BROWSER" -eq 1 ]]; then
   ) &
 fi
 
+mkdir -p "${REPO_ROOT}/recordings"
 echo "[Docker] Starting Standalone HEBI Real-Robot Solver on http://127.0.0.1:${PORT} ..."
-echo "         Live mounts active: config/, src/hebi_isaac/, scripts/ (edits apply on restart without rebuild)"
+echo "         Live mounts active: config/, src/hebi_isaac/, scripts/, recordings/ (edits apply on restart without rebuild)"
 exec docker run --rm -it \
   --name hebi-real-solver \
   --net=host \
@@ -73,6 +74,7 @@ exec docker run --rm -it \
   -v "${REPO_ROOT}/config:/app/config" \
   -v "${REPO_ROOT}/assets:/app/assets:ro" \
   -v "${REPO_ROOT}/scripts:/app/scripts" \
+  -v "${REPO_ROOT}/recordings:/app/recordings" \
   -v "${REPO_ROOT}/src/hebi_isaac/kinematics.py:/app/src/hebi_isaac/kinematics.py" \
   -v "${REPO_ROOT}/src/hebi_isaac/real_hardware.py:/app/src/hebi_isaac/real_hardware.py" \
   -v "${REPO_ROOT}/src/hebi_isaac/realsense_camera.py:/app/src/hebi_isaac/realsense_camera.py" \
@@ -80,6 +82,7 @@ exec docker run --rm -it \
   -v "${REPO_ROOT}/src/hebi_isaac/cube_pose_estimator.py:/app/src/hebi_isaac/cube_pose_estimator.py" \
   -v "${REPO_ROOT}/src/hebi_isaac/manipulator.py:/app/src/hebi_isaac/manipulator.py" \
   -v "${REPO_ROOT}/src/hebi_isaac/remote_protocol.py:/app/src/hebi_isaac/remote_protocol.py" \
+  -v "${REPO_ROOT}/src/hebi_isaac/session_recorder.py:/app/src/hebi_isaac/session_recorder.py" \
   --entrypoint python3 \
   "${IMAGE_NAME}" \
   /app/scripts/real_solver_app.py --host 127.0.0.1 "${APP_ARGS[@]}"

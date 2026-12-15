@@ -80,18 +80,35 @@ class StationaryRealSenseCamera:
         look_at: np.ndarray = DEFAULT_LOOK_AT,
         width: int = REALSENSE_WIDTH,
         height: int = REALSENSE_HEIGHT,
+        extrinsics_T_world_cam: Optional[np.ndarray] = None,
+        intrinsics_K: Optional[np.ndarray] = None,
     ):
         self.stage = stage
         self.camera_pos = np.asarray(camera_pos, dtype=np.float64).copy()
         self.look_at = np.asarray(look_at, dtype=np.float64).copy()
         self.width = int(width)
         self.height = int(height)
+        self._custom_K: Optional[np.ndarray] = (
+            np.asarray(intrinsics_K, dtype=np.float64).copy() if intrinsics_K is not None else None
+        )
 
-        (
-            self.rot_world_usd,
-            self.rot_world_opencv,
-            self.pitch_down_deg,
-        ) = compute_lookat_frames(self.camera_pos, self.look_at)
+        if extrinsics_T_world_cam is not None:
+            T = np.asarray(extrinsics_T_world_cam, dtype=np.float64)
+            self.camera_pos = T[:3, 3].copy()
+            self.rot_world_opencv = T[:3, :3].copy()
+            self.rot_world_usd = np.column_stack(
+                [self.rot_world_opencv[:, 0], -self.rot_world_opencv[:, 1], -self.rot_world_opencv[:, 2]]
+            )
+            fwd = self.rot_world_opencv[:, 2]
+            self.pitch_down_deg = math.degrees(
+                math.atan2(-float(fwd[2]), math.hypot(float(fwd[0]), float(fwd[1])))
+            )
+        else:
+            (
+                self.rot_world_usd,
+                self.rot_world_opencv,
+                self.pitch_down_deg,
+            ) = compute_lookat_frames(self.camera_pos, self.look_at)
 
         self.sensor = None
         self._last_rgb: Optional[np.ndarray] = None
@@ -132,10 +149,7 @@ class StationaryRealSenseCamera:
 
         cam = UsdGeom.Camera.Define(self.stage, Sdf.Path(self.CAMERA_PRIM_PATH))
         cam.ClearXformOpOrder()
-        cam.CreateFocalLengthAttr(REALSENSE_FOCAL_LENGTH_MM)
-        cam.CreateHorizontalApertureAttr(REALSENSE_H_APERTURE_MM)
-        cam.CreateVerticalApertureAttr(REALSENSE_V_APERTURE_MM)
-        cam.CreateClippingRangeAttr(Gf.Vec2f(REALSENSE_CLIP_NEAR_M, REALSENSE_CLIP_FAR_M))
+        self._apply_intrinsics_to_usd_camera(cam)
 
         body = UsdGeom.Cube.Define(self.stage, Sdf.Path(f"{self.RIG_PRIM_PATH}/HousingBody"))
         body.CreateSizeAttr(1.0)
@@ -185,6 +199,63 @@ class StationaryRealSenseCamera:
         foot.AddTranslateOp().Set(Gf.Vec3d(float(back_mount_world[0]), float(back_mount_world[1]), 0.003))
         UsdShade.MaterialBindingAPI(foot).Bind(stand_mat)
 
+    def _apply_intrinsics_to_usd_camera(self, cam) -> None:
+        from pxr import Gf
+
+        fl = REALSENSE_FOCAL_LENGTH_MM
+        if self._custom_K is not None:
+            K = self._custom_K
+            h_ap = fl * float(self.width) / max(float(K[0, 0]), 1.0)
+            v_ap = fl * float(self.height) / max(float(K[1, 1]), 1.0)
+            h_off = -(float(K[0, 2]) - float(self.width) * 0.5) * (h_ap / float(self.width))
+            v_off = (float(K[1, 2]) - float(self.height) * 0.5) * (v_ap / float(self.height))
+        else:
+            h_ap = REALSENSE_H_APERTURE_MM
+            v_ap = REALSENSE_V_APERTURE_MM
+            h_off = 0.0
+            v_off = 0.0
+        cam.CreateFocalLengthAttr(fl)
+        cam.CreateHorizontalApertureAttr(h_ap)
+        cam.CreateVerticalApertureAttr(v_ap)
+        cam.CreateHorizontalApertureOffsetAttr(h_off)
+        cam.CreateVerticalApertureOffsetAttr(v_off)
+        cam.CreateClippingRangeAttr(Gf.Vec2f(REALSENSE_CLIP_NEAR_M, REALSENSE_CLIP_FAR_M))
+
+    def set_camera_calibration(
+        self,
+        extrinsics_T_world_cam: Optional[np.ndarray] = None,
+        intrinsics_K: Optional[np.ndarray] = None,
+    ) -> None:
+        """Update USD camera extrinsics & intrinsics live (e.g. to match a recorded RealSense run)."""
+        from pxr import Gf, Sdf, UsdGeom
+
+        if intrinsics_K is not None:
+            self._custom_K = np.asarray(intrinsics_K, dtype=np.float64).copy()
+            cam_prim = self.stage.GetPrimAtPath(self.CAMERA_PRIM_PATH)
+            if cam_prim.IsValid():
+                self._apply_intrinsics_to_usd_camera(UsdGeom.Camera(cam_prim))
+
+        if extrinsics_T_world_cam is not None:
+            T = np.asarray(extrinsics_T_world_cam, dtype=np.float64)
+            self.camera_pos = T[:3, 3].copy()
+            self.rot_world_opencv = T[:3, :3].copy()
+            self.rot_world_usd = np.column_stack(
+                [self.rot_world_opencv[:, 0], -self.rot_world_opencv[:, 1], -self.rot_world_opencv[:, 2]]
+            )
+            fwd = self.rot_world_opencv[:, 2]
+            self.pitch_down_deg = math.degrees(
+                math.atan2(-float(fwd[2]), math.hypot(float(fwd[0]), float(fwd[1])))
+            )
+            rig_prim = self.stage.GetPrimAtPath(self.RIG_PRIM_PATH)
+            if rig_prim.IsValid():
+                rig_xf = UsdGeom.Xformable(rig_prim)
+                q_xyzw = R.from_matrix(self.rot_world_usd).as_quat()
+                for op in rig_xf.GetOrderedXformOps():
+                    if op.GetOpType() == UsdGeom.XformOp.TypeTranslate:
+                        op.Set(Gf.Vec3d(float(self.camera_pos[0]), float(self.camera_pos[1]), float(self.camera_pos[2])))
+                    elif op.GetOpType() == UsdGeom.XformOp.TypeOrient:
+                        op.Set(Gf.Quatd(float(q_xyzw[3]), float(q_xyzw[0]), float(q_xyzw[1]), float(q_xyzw[2])))
+
     def initialize_sensor(self) -> None:
         if self.sensor is not None:
             return
@@ -197,6 +268,8 @@ class StationaryRealSenseCamera:
         )
 
     def get_intrinsics_matrix(self) -> np.ndarray:
+        if self._custom_K is not None:
+            return self._custom_K.copy()
         fx = (REALSENSE_FOCAL_LENGTH_MM / REALSENSE_H_APERTURE_MM) * float(self.width)
         fy = fx
         cx = float(self.width) * 0.5

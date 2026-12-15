@@ -124,6 +124,7 @@ class HebiRealRobotBridge:
         self.gripper_command = None
         self.gripper_feedback = None
         self._last_real_gripper_pos: Optional[float] = None
+        self._last_real_gripper_effort: Optional[float] = None
 
         self.estop_tripped: bool = False
         self.hold_gripper_in_teach: bool = False
@@ -131,7 +132,10 @@ class HebiRealRobotBridge:
         self._last_sent_q: Optional[np.ndarray] = None
         self._last_sent_qd: Optional[np.ndarray] = None
         self._last_real_q: Optional[np.ndarray] = None
+        self._last_real_qd: Optional[np.ndarray] = None
         self._last_real_effort: Optional[np.ndarray] = None
+        self._last_joint_voltages: Optional[np.ndarray] = None
+        self._last_joint_temps: Optional[np.ndarray] = None
         self._last_step_wall_t: Optional[float] = None
         self.last_status_message: str = "Disconnected (SIM_ONLY)"
 
@@ -321,9 +325,37 @@ class HebiRealRobotBridge:
         self._last_sent_q = None
         self._last_sent_qd = None
         self._last_real_q = None
+        self._last_real_qd = None
         self._last_real_effort = None
+        self._last_real_gripper_pos = None
+        self._last_real_gripper_effort = None
+        self._last_joint_voltages = None
+        self._last_joint_temps = None
         self.mode = ControlBridgeMode.SIM_ONLY
         self.last_status_message = "Disconnected (SIM_ONLY)"
+
+    def _cache_arm_feedback(self, fbk) -> np.ndarray:
+        q = np.asarray(fbk.position, dtype=np.float64).copy()
+        self._last_real_q = q
+        try:
+            self._last_real_qd = np.asarray(fbk.velocity, dtype=np.float64).copy()
+        except Exception:
+            pass
+        try:
+            self._last_real_effort = np.asarray(fbk.effort, dtype=np.float64).copy()
+        except Exception:
+            pass
+        try:
+            if hasattr(fbk, "voltage") and len(fbk.voltage) > 0:
+                self._last_joint_voltages = np.asarray(fbk.voltage, dtype=np.float64).copy()
+        except Exception:
+            pass
+        try:
+            if hasattr(fbk, "motor_temperature") and len(fbk.motor_temperature) > 0:
+                self._last_joint_temps = np.asarray(fbk.motor_temperature, dtype=np.float64).copy()
+        except Exception:
+            pass
+        return q
 
     def get_real_joint_positions(self) -> Optional[np.ndarray]:
         if self.arm_group is None:
@@ -331,21 +363,23 @@ class HebiRealRobotBridge:
         fbk = self.arm_group.get_next_feedback(reuse_fbk=self.arm_feedback, timeout_ms=20)
         if fbk is None:
             return self._last_real_q.copy() if self._last_real_q is not None else None
-        q = np.asarray(fbk.position, dtype=np.float64).copy()
-        self._last_real_q = q
-        try:
-            self._last_real_effort = np.asarray(fbk.effort, dtype=np.float64).copy()
-        except Exception:
-            pass
-        return q.copy()
+        return self._cache_arm_feedback(fbk).copy()
 
     def get_cached_joint_positions(self) -> Optional[np.ndarray]:
         """Non-blocking readout of the latest feedback already received in `step_bridge`."""
         return self._last_real_q.copy() if self._last_real_q is not None else None
 
+    def get_cached_joint_velocities(self) -> Optional[np.ndarray]:
+        """Non-blocking readout of latest measured 5-DoF joint velocities [rad/s]."""
+        return self._last_real_qd.copy() if self._last_real_qd is not None else None
+
     def get_cached_joint_efforts(self) -> Optional[np.ndarray]:
         """Non-blocking readout of latest measured 5-DoF joint torques [Nm]."""
         return self._last_real_effort.copy() if self._last_real_effort is not None else None
+
+    def get_cached_gripper_effort(self) -> Optional[float]:
+        """Non-blocking readout of latest measured `gripperSpool` torque [Nm]."""
+        return self._last_real_gripper_effort
 
     def poll_real_joint_positions(self) -> Optional[np.ndarray]:
         """Non-blocking drain of queued arm feedback (keeps 100 Hz command loop immune to Wi-Fi stalls)."""
@@ -355,11 +389,7 @@ class HebiRealRobotBridge:
             fbk = self.arm_group.get_next_feedback(reuse_fbk=self.arm_feedback, timeout_ms=0)
             if fbk is None:
                 break
-            self._last_real_q = np.asarray(fbk.position, dtype=np.float64).copy()
-            try:
-                self._last_real_effort = np.asarray(fbk.effort, dtype=np.float64).copy()
-            except Exception:
-                pass
+            self._cache_arm_feedback(fbk)
         return self._last_real_q.copy() if self._last_real_q is not None else None
 
     def set_grip_force_n(self, force_n: float) -> Tuple[float, float]:
@@ -392,6 +422,11 @@ class HebiRealRobotBridge:
             fbk = self.gripper_group.get_next_feedback(reuse_fbk=self.gripper_feedback, timeout_ms=40 if blocking else 5)
             if fbk is not None and len(fbk.position) > 0:
                 self._last_real_gripper_pos = float(fbk.position[0])
+                try:
+                    if len(fbk.effort) > 0:
+                        self._last_real_gripper_effort = float(fbk.effort[0])
+                except Exception:
+                    pass
         return self._last_real_gripper_pos
 
     def check_cube_grasped(self) -> Tuple[Optional[bool], str]:
@@ -639,6 +674,20 @@ class HebiRealRobotBridge:
             pass
         return {"bus_voltage_v": bus_v, "max_temp_c": max_temp}
 
+    def get_sensor_telemetry_dict(self) -> Dict[str, object]:
+        """Return non-blocking snapshot of all cached per-joint and gripper sensor telemetry."""
+        health = self.get_health_telemetry()
+        return {
+            "qd": self._last_real_qd.tolist() if self._last_real_qd is not None else None,
+            "effort": self._last_real_effort.tolist() if self._last_real_effort is not None else None,
+            "voltage": self._last_joint_voltages.tolist() if self._last_joint_voltages is not None else None,
+            "temp_c": self._last_joint_temps.tolist() if self._last_joint_temps is not None else None,
+            "gripper_pos_rad": self._last_real_gripper_pos,
+            "gripper_effort_nm": self._last_real_gripper_effort,
+            "bus_voltage_v": health.get("bus_voltage_v"),
+            "max_temp_c": health.get("max_temp_c"),
+        }
+
     def smooth_move_to(
         self,
         target_joints: np.ndarray,
@@ -824,6 +873,11 @@ class HebiRealRobotBridge:
                 g_fbk = self.gripper_group.get_next_feedback(reuse_fbk=self.gripper_feedback, timeout_ms=0)
                 if g_fbk is not None and len(g_fbk.position) > 0:
                     self._last_real_gripper_pos = float(g_fbk.position[0])
+                    try:
+                        if len(g_fbk.effort) > 0:
+                            self._last_real_gripper_effort = float(g_fbk.effort[0])
+                    except Exception:
+                        pass
             return None
 
         if self.mode == ControlBridgeMode.REAL_TO_SIM:
@@ -839,6 +893,11 @@ class HebiRealRobotBridge:
                     g_fbk = self.gripper_group.get_next_feedback(reuse_fbk=self.gripper_feedback, timeout_ms=0)
                     if g_fbk is not None and len(g_fbk.position) > 0:
                         self._last_real_gripper_pos = float(g_fbk.position[0])
+                        try:
+                            if len(g_fbk.effort) > 0:
+                                self._last_real_gripper_effort = float(g_fbk.effort[0])
+                        except Exception:
+                            pass
                 return real_q.copy()
 
         return None

@@ -116,6 +116,7 @@ class MockRobotBackend:
 
         self._q: np.ndarray = DEFAULT_MOCK_HOME.copy()
         self._qd: np.ndarray = np.zeros(5, dtype=np.float64)
+        self._gripper_pos_rad: float = -0.49
         self._gripper_effort: float = self.real_open_effort_nm
 
     def sim_gripper_rad_to_real_effort(self, sim_gripper_rad: float) -> float:
@@ -185,11 +186,33 @@ class MockRobotBackend:
             return None
         return self._q.copy()
 
+    def get_cached_joint_velocities(self) -> Optional[np.ndarray]:
+        if not self.is_connected:
+            return None
+        return self._qd.copy()
+
     def get_cached_joint_efforts(self) -> Optional[np.ndarray]:
-        return None
+        if not self.is_connected:
+            return None
+        # Smooth physics-plausible gravity + damping mock torque [Nm]
+        return np.array(
+            [
+                0.25 * self._qd[0],
+                8.5 * math.sin(float(self._q[1])) + 2.2 * math.sin(float(self._q[1] - self._q[2])),
+                -3.1 * math.sin(float(self._q[1] - self._q[2])) + 0.4 * self._qd[2],
+                0.65 * math.cos(float(self._q[3])),
+                0.08 * self._qd[4],
+            ],
+            dtype=np.float64,
+        )
+
+    def get_cached_gripper_effort(self) -> Optional[float]:
+        if not self.is_connected:
+            return None
+        return float(self._gripper_effort)
 
     def get_real_gripper_position(self, blocking: bool = False) -> Optional[float]:
-        return 0.0 if self.is_connected else None
+        return float(self._gripper_pos_rad) if self.is_connected else None
 
     def check_cube_grasped(self) -> Tuple[Optional[bool], str]:
         return None, "mock"
@@ -228,6 +251,30 @@ class MockRobotBackend:
         if not self.is_connected:
             return {"bus_voltage_v": None, "max_temp_c": None}
         return {"bus_voltage_v": 48.0, "max_temp_c": 34.5}
+
+    def get_sensor_telemetry_dict(self) -> Dict[str, Any]:
+        if not self.is_connected:
+            return {
+                "qd": None,
+                "effort": None,
+                "voltage": None,
+                "temp_c": None,
+                "gripper_pos_rad": None,
+                "gripper_effort_nm": None,
+                "bus_voltage_v": None,
+                "max_temp_c": None,
+            }
+        eff = self.get_cached_joint_efforts()
+        return {
+            "qd": self._qd.tolist(),
+            "effort": eff.tolist() if eff is not None else None,
+            "voltage": [48.0, 48.0, 48.0, 47.9, 48.0],
+            "temp_c": [33.0, 34.5, 33.8, 32.1, 31.8],
+            "gripper_pos_rad": float(self._gripper_pos_rad),
+            "gripper_effort_nm": float(self._gripper_effort),
+            "bus_voltage_v": 48.0,
+            "max_temp_c": 34.5,
+        }
 
     def smooth_move_to(self, target_joints: np.ndarray, duration_s: float = 1.5) -> bool:
         if not self.is_connected:
@@ -278,6 +325,8 @@ class MockRobotBackend:
             self._q = self._q + dq
             self._qd = dq / max(dt_s, 1e-3)
             self._gripper_effort = self.sim_gripper_rad_to_real_effort(gripper_rad)
+            alpha = float(np.clip((gripper_rad - 0.02) / (0.53 - 0.02), 0.0, 1.0))
+            self._gripper_pos_rad = -0.4897 + alpha * (-0.8222 - (-0.4897))
             return None
         return None
 
@@ -362,8 +411,20 @@ class RealRobotBackend:
     def get_cached_joint_positions(self) -> Optional[np.ndarray]:
         return self.bridge.get_cached_joint_positions()
 
+    def get_cached_joint_velocities(self) -> Optional[np.ndarray]:
+        return self.bridge.get_cached_joint_velocities()
+
     def get_cached_joint_efforts(self) -> Optional[np.ndarray]:
         return self.bridge.get_cached_joint_efforts()
+
+    def get_cached_gripper_effort(self) -> Optional[float]:
+        return self.bridge.get_cached_gripper_effort()
+
+    def get_health_telemetry(self) -> Dict[str, Optional[float]]:
+        return self.bridge.get_health_telemetry()
+
+    def get_sensor_telemetry_dict(self) -> Dict[str, Any]:
+        return self.bridge.get_sensor_telemetry_dict()
 
     def get_real_gripper_position(self, blocking: bool = False) -> Optional[float]:
         return self.bridge.get_real_gripper_position(blocking=blocking)
@@ -388,6 +449,9 @@ class RealRobotBackend:
         return self.bridge.auto_calibrate_gripper_torque(open_travel_rad=open_travel_rad)
 
     def get_real_joint_velocities(self) -> Optional[np.ndarray]:
+        cached = self.bridge.get_cached_joint_velocities()
+        if cached is not None:
+            return cached
         fbk = self.bridge.arm_feedback
         if fbk is None or not self.bridge.is_connected:
             return None
@@ -395,9 +459,6 @@ class RealRobotBackend:
             return np.asarray(fbk.velocity, dtype=np.float64).copy()
         except Exception:
             return None
-
-    def get_health_telemetry(self) -> Dict[str, Optional[float]]:
-        return self.bridge.get_health_telemetry()
 
     def smooth_move_to(self, target_joints: np.ndarray, duration_s: float = 3.0) -> bool:
         return self.bridge.smooth_move_to(

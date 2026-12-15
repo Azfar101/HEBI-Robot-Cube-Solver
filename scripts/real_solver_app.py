@@ -84,6 +84,17 @@ from hebi_isaac.hand_eye_calibration import (
 )
 from hebi_isaac.manipulator import ManipulationAction, RubiksManipulator
 from hebi_isaac.real_hardware import ControlBridgeMode
+from hebi_isaac.session_recorder import (
+    DEFAULT_RECORDINGS_DIR,
+    SessionRecorder,
+    TelemetryRingBuffer,
+    delete_recording,
+    list_recordings,
+    load_recording_as_telemetry_samples,
+    make_telemetry_sample,
+    render_transition_video,
+    transcode_mp4_to_webm,
+)
 
 SOLVED_KOCIEMBA_STRING = "UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB"
 
@@ -271,6 +282,25 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .cal-lbl { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; min-width: 0; }
   .cal-dot { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.28); flex-shrink: 0; }
   .cal-meta { font-family: monospace; font-size: 10px; color: var(--muted); }
+
+  /* Collapsible Robot Sensor & State Graphs + Session Recorder */
+  .graphs-card { margin-top: 2px; }
+  .graphs-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .tab-group { display: flex; flex-wrap: wrap; gap: 4px; }
+  .btn-tab { padding: 4px 9px; font-size: 11px; background: #161b22; border: 1px solid var(--border); color: var(--muted); border-radius: 6px; cursor: pointer; font-weight: 600; }
+  .btn-tab.active { background: #1f6feb; border-color: #388bfd; color: #fff; }
+  .rec-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; background: #0d1117; border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px; }
+  .rec-dot { width: 9px; height: 9px; border-radius: 50%; background: #484f58; display: inline-block; }
+  .rec-dot.live { background: #f85149; box-shadow: 0 0 8px #f85149; animation: recPulse 1s infinite; }
+  @keyframes recPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 980px) { .charts-grid { grid-template-columns: 1fr; } }
+  .chart-box { background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; position: relative; }
+  .chart-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #58a6ff; font-weight: 700; margin-bottom: 4px; }
+  .chart-sub { font-family: monospace; font-size: 10px; color: var(--muted); font-weight: 400; }
+  canvas.graph-cv { width: 100%; height: 215px; display: block; cursor: crosshair; }
+  .rec-select { background: #161b22; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 11px; max-width: 240px; }
+  .txt-inp { background: #161b22; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; width: 145px; }
 </style>
 </head>
 <body>
@@ -281,6 +311,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div id="toast" class="toast"></div>
     </div>
     <div class="estop-group">
+      <button id="btn_toggle_graphs" class="btn btn-primary" onclick="toggleGraphsSection()">Hide Sensor Graphs</button>
       <span id="mode_pill" class="pill pill-warn">SIM_ONLY</span>
       <button class="btn btn-estop" onclick="api('trigger_estop', {reason:'Web UI Soft E-Stop'})">SOFT E-STOP</button>
       <button class="btn" onclick="api('clear_estop')">Clear E-Stop</button>
@@ -468,6 +499,64 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </details>
     </div>
   </div>
+
+  <details id="graphs_card" class="card card-collapse graphs-card" open>
+    <summary>
+      <span>5. Robot Sensor &amp; State Graphs + Run Recorder (Isaac Sim Replay &amp; Video Export)</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;margin-left:auto;margin-right:8px;">
+        <span id="rec_badge" class="pill pill-warn">IDLE</span>
+      </span>
+    </summary>
+    <div class="subbody">
+      <div class="rec-bar">
+        <span id="rec_dot" class="rec-dot"></span>
+        <input id="rec_label_inp" class="txt-inp" type="text" placeholder="Run label (e.g. solve_01)" />
+        <button id="btn_rec_start" class="btn btn-sm btn-green" onclick="startRecording()">Start Recording</button>
+        <button id="btn_rec_stop" class="btn btn-sm btn-estop" style="font-size:11px;padding:4px 10px;" onclick="stopRecording()">Stop &amp; Save</button>
+        <span id="rec_stats_txt" style="font-family:monospace;font-size:11px;color:var(--muted);">0.0s | 0 samples | 0 frames</span>
+
+        <span style="margin-left:auto;display:inline-flex;flex-wrap:wrap;gap:5px;align-items:center;">
+          <select id="rec_select" class="rec-select" title="Saved Recordings"></select>
+          <button class="btn btn-sm" onclick="refreshRecordingsList()">Refresh</button>
+          <button class="btn btn-sm btn-primary" onclick="loadSelectedRecording()">Plot Saved</button>
+          <button id="btn_live_mode" class="btn btn-sm btn-amber" onclick="switchToLiveGraphs()" style="display:none;">Back to Live</button>
+          <a id="lnk_dl_csv" class="btn btn-sm" href="#" target="_blank" style="text-decoration:none;display:none;">CSV</a>
+          <a id="lnk_dl_png" class="btn btn-sm" href="#" target="_blank" style="text-decoration:none;display:none;">Chart PNG</a>
+          <a id="lnk_dl_real" class="btn btn-sm" href="#" target="_blank" style="text-decoration:none;display:none;">Real POV</a>
+          <a id="lnk_dl_trans" class="btn btn-sm btn-green" href="#" target="_blank" style="text-decoration:none;display:none;">Transition MP4</a>
+          <button class="btn btn-sm" onclick="renderSelectedTransitionVideo()">Render Video</button>
+        </span>
+      </div>
+
+      <div id="replay_hint_line" class="hint-xs" style="font-family:monospace;margin-bottom:8px;">
+        Tip: Record a run here, then reconstruct it in Isaac Sim via: python3 run_simulation.py --replay recordings/&lt;session_id&gt; --headless-replay
+      </div>
+
+      <div class="graphs-toolbar">
+        <div class="tab-group">
+          <button class="btn-tab active" data-gtab="overview" onclick="setGraphTab('overview')">Overview (All)</button>
+          <button class="btn-tab" data-gtab="joints" onclick="setGraphTab('joints')">Joints (Pos &amp; Err)</button>
+          <button class="btn-tab" data-gtab="dynamics" onclick="setGraphTab('dynamics')">Velocities &amp; Torques</button>
+          <button class="btn-tab" data-gtab="cartesian" onclick="setGraphTab('cartesian')">TCP &amp; Gripper</button>
+          <button class="btn-tab" data-gtab="vision" onclick="setGraphTab('vision')">Vision 6D &amp; Cube</button>
+          <button class="btn-tab" data-gtab="health" onclick="setGraphTab('health')">Power &amp; Thermal</button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+          <span style="font-size:11px;color:var(--muted);">Window:</span>
+          <button class="btn-tab" data-gwin="10" onclick="setGraphWindow(10)">10s</button>
+          <button class="btn-tab active" data-gwin="30" onclick="setGraphWindow(30)">30s</button>
+          <button class="btn-tab" data-gwin="60" onclick="setGraphWindow(60)">60s</button>
+          <button class="btn-tab" data-gwin="0" onclick="setGraphWindow(0)">All</button>
+          <button id="btn_graph_deg" class="btn btn-sm" onclick="toggleGraphUnits()">Units: deg</button>
+          <button id="btn_graph_pause" class="btn btn-sm" onclick="toggleGraphPause()">Pause</button>
+          <button class="btn btn-sm" onclick="clearLiveGraphs()">Clear</button>
+          <button class="btn btn-sm btn-primary" onclick="exportChartsPng()">Export Plot PNG</button>
+        </div>
+      </div>
+
+      <div id="charts_grid" class="charts-grid"></div>
+    </div>
+  </details>
 
 <script>
 const JOINT_NAMES = ["J1_base", "J2_shoulder", "J3_elbow", "J4_wrist1", "J6_wrist3"];
@@ -881,6 +970,10 @@ async function refreshStatus() {
       document.getElementById("he_box").textContent = lines.join("\n");
     }
 
+    if (s.recorder) {
+      renderRecorderStatus(s.recorder);
+    }
+
     if (!draggingSlider && s.commanded_q && s.commanded_q.length === 5) {
       currentCmdQ = s.commanded_q.slice();
       for (let i = 0; i < 5; i++) {
@@ -895,11 +988,584 @@ async function refreshStatus() {
   } catch (e) {}
 }
 
+// -------------------------------------------------------------------------
+// Collapsible Robot Sensor & State Graphs + Session Recorder
+// -------------------------------------------------------------------------
+const J_COLORS = ["#58a6ff", "#7ee787", "#f0b429", "#ff7b72", "#d2a8ff"];
+const J_SHORT = ["J1", "J2", "J3", "J4", "J6"];
+let graphTab = "overview";
+let graphWindowS = 30;
+let graphUseDeg = true;
+let graphPaused = false;
+let graphViewingSaved = null;
+let graphSamples = [];
+let graphLastSeq = -1;
+let savedRecList = [];
+let graphsHidden = false;
+let chartHoverX = null;
+
+function initGraphsVisibility() {
+  try {
+    graphsHidden = localStorage.getItem("hebi_graphs_hidden") === "1";
+  } catch (e) { graphsHidden = false; }
+  applyGraphsVisibility();
+  const card = document.getElementById("graphs_card");
+  if (card) {
+    card.addEventListener("toggle", () => {
+      if (card.open && !graphsHidden) {
+        buildChartBoxes();
+        redrawAllCharts();
+      }
+    });
+  }
+}
+
+function applyGraphsVisibility() {
+  const card = document.getElementById("graphs_card");
+  const btn = document.getElementById("btn_toggle_graphs");
+  if (card) card.style.display = graphsHidden ? "none" : "block";
+  if (btn) {
+    btn.textContent = graphsHidden ? "Show Sensor Graphs" : "Hide Sensor Graphs";
+    btn.classList.toggle("btn-primary", graphsHidden);
+  }
+}
+
+function toggleGraphsSection() {
+  graphsHidden = !graphsHidden;
+  try { localStorage.setItem("hebi_graphs_hidden", graphsHidden ? "1" : "0"); } catch (e) {}
+  applyGraphsVisibility();
+  if (!graphsHidden) {
+    const card = document.getElementById("graphs_card");
+    if (card) card.open = true;
+    buildChartBoxes();
+    redrawAllCharts();
+  }
+}
+
+function isGraphsVisible() {
+  const card = document.getElementById("graphs_card");
+  return !graphsHidden && card && card.open;
+}
+
+function setGraphTab(tab) {
+  graphTab = tab;
+  document.querySelectorAll(".btn-tab[data-gtab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.gtab === tab);
+  });
+  buildChartBoxes();
+  redrawAllCharts();
+}
+
+function setGraphWindow(winS) {
+  graphWindowS = winS;
+  document.querySelectorAll(".btn-tab[data-gwin]").forEach((b) => {
+    b.classList.toggle("active", parseInt(b.dataset.gwin, 10) === winS);
+  });
+  redrawAllCharts();
+}
+
+function toggleGraphUnits() {
+  graphUseDeg = !graphUseDeg;
+  document.getElementById("btn_graph_deg").textContent = "Units: " + (graphUseDeg ? "deg" : "rad");
+  redrawAllCharts();
+}
+
+function toggleGraphPause() {
+  graphPaused = !graphPaused;
+  const b = document.getElementById("btn_graph_pause");
+  b.textContent = graphPaused ? "Resume" : "Pause";
+  b.classList.toggle("btn-amber", graphPaused);
+}
+
+function clearLiveGraphs() {
+  graphSamples = [];
+  graphLastSeq = -1;
+  redrawAllCharts();
+}
+
+function getChartSpecs() {
+  const angUnit = graphUseDeg ? "deg" : "rad";
+  const angScale = graphUseDeg ? (180 / Math.PI) : 1.0;
+
+  const mkPos = () => ({
+    id: "cv_pos",
+    title: `Arm Joint Positions (Solid=Meas, Dashed=Cmd) [${angUnit}]`,
+    unit: angUnit,
+    series: J_SHORT.flatMap((nm, i) => [
+      { label: nm, color: J_COLORS[i], dashed: false, fn: (s) => s.q_meas ? s.q_meas[i] * angScale : null },
+      { label: `${nm}_cmd`, color: J_COLORS[i], dashed: true, hideLegend: true, fn: (s) => s.q_cmd ? s.q_cmd[i] * angScale : null },
+    ]),
+  });
+
+  const mkErr = () => ({
+    id: "cv_err",
+    title: "Joint Tracking Error |Cmd - Meas| [deg]",
+    unit: "deg",
+    series: J_SHORT.map((nm, i) => ({
+      label: nm, color: J_COLORS[i], dashed: false, fn: (s) => s.q_err_deg ? s.q_err_deg[i] : null,
+    })),
+  });
+
+  const mkVel = () => ({
+    id: "cv_vel",
+    title: "Arm Joint Velocities (Solid=Meas, Dashed=Cmd) [rad/s]",
+    unit: "rad/s",
+    series: J_SHORT.flatMap((nm, i) => [
+      { label: nm, color: J_COLORS[i], dashed: false, fn: (s) => s.qd_meas ? s.qd_meas[i] : null },
+      { label: `${nm}_cmd`, color: J_COLORS[i], dashed: true, hideLegend: true, fn: (s) => s.qd_cmd ? s.qd_cmd[i] : null },
+    ]),
+  });
+
+  const mkEff = () => ({
+    id: "cv_eff",
+    title: "Joint Torques / Efforts (Solid=Meas, Dashed=GravComp) [Nm]",
+    unit: "Nm",
+    series: J_SHORT.flatMap((nm, i) => [
+      { label: nm, color: J_COLORS[i], dashed: false, fn: (s) => s.effort_meas ? s.effort_meas[i] : null },
+      { label: `${nm}_g`, color: J_COLORS[i], dashed: true, hideLegend: true, fn: (s) => s.effort_grav ? s.effort_grav[i] : null },
+    ]),
+  });
+
+  const mkTcp = () => ({
+    id: "cv_tcp",
+    title: "End-Effector TCP Cartesian Position [mm]",
+    unit: "mm",
+    series: [
+      { label: "TCP_X", color: "#ff7b72", fn: (s) => s.tcp_pos ? s.tcp_pos[0] * 1000 : null },
+      { label: "TCP_Y", color: "#7ee787", fn: (s) => s.tcp_pos ? s.tcp_pos[1] * 1000 : null },
+      { label: "TCP_Z", color: "#58a6ff", fn: (s) => s.tcp_pos ? s.tcp_pos[2] * 1000 : null },
+    ],
+  });
+
+  const mkGrip = () => ({
+    id: "cv_grip",
+    title: "X5Parallel Gripper (Cmd/Spool [rad], Effort [Nm], Downforce [N])",
+    unit: "val",
+    series: [
+      { label: "CmdRad", color: "#58a6ff", fn: (s) => s.gripper_cmd_rad },
+      { label: "SpoolRad", color: "#7ee787", fn: (s) => s.gripper_real_pos_rad },
+      { label: "EffortNm", color: "#f0b429", fn: (s) => s.gripper_effort_nm },
+      { label: "PressN", color: "#ff7b72", fn: (s) => s.downforce_n },
+    ],
+  });
+
+  const mkCubePos = () => ({
+    id: "cv_cpos",
+    title: "RealSense 6D Cube Position [mm] & Confidence (x100)",
+    unit: "mm",
+    series: [
+      { label: "CubeX", color: "#ff7b72", fn: (s) => s.cube_pos ? s.cube_pos[0] * 1000 : null },
+      { label: "CubeY", color: "#7ee787", fn: (s) => s.cube_pos ? s.cube_pos[1] * 1000 : null },
+      { label: "CubeZ", color: "#58a6ff", fn: (s) => s.cube_pos ? s.cube_pos[2] * 1000 : null },
+      { label: "Conf%", color: "#f0b429", dashed: true, fn: (s) => s.cube_confidence != null ? s.cube_confidence * 100 : null },
+    ],
+  });
+
+  const mkCubeRot = () => ({
+    id: "cv_crot",
+    title: "Cube Orientation RPY [deg] & Scanned Stickers (/54)",
+    unit: "deg",
+    series: [
+      { label: "Yaw", color: "#58a6ff", fn: (s) => s.cube_rpy_deg ? s.cube_rpy_deg[0] : null },
+      { label: "Pitch", color: "#7ee787", fn: (s) => s.cube_rpy_deg ? s.cube_rpy_deg[1] : null },
+      { label: "Roll", color: "#ff7b72", fn: (s) => s.cube_rpy_deg ? s.cube_rpy_deg[2] : null },
+      { label: "Stickers", color: "#d2a8ff", dashed: true, fn: (s) => s.scanned_stickers },
+    ],
+  });
+
+  const mkHealth = () => ({
+    id: "cv_health",
+    title: "Hardware Health: Bus Voltage [V], Peak Temp [C], Loop [Hz]",
+    unit: "val",
+    series: [
+      { label: "Volt[V]", color: "#7ee787", fn: (s) => s.bus_voltage_v },
+      { label: "Temp[C]", color: "#ff7b72", fn: (s) => s.max_temp_c },
+      { label: "Loop[Hz]", color: "#58a6ff", fn: (s) => s.loop_hz },
+    ],
+  });
+
+  if (graphTab === "joints") return [mkPos(), mkErr()];
+  if (graphTab === "dynamics") return [mkVel(), mkEff()];
+  if (graphTab === "cartesian") return [mkTcp(), mkGrip()];
+  if (graphTab === "vision") return [mkCubePos(), mkCubeRot()];
+  if (graphTab === "health") return [mkHealth(), mkErr()];
+  return [mkPos(), mkEff(), mkTcp(), mkCubePos()];
+}
+
+function buildChartBoxes() {
+  const grid = document.getElementById("charts_grid");
+  if (!grid) return;
+  const specs = getChartSpecs();
+  grid.innerHTML = "";
+  specs.forEach((sp) => {
+    const box = document.createElement("div");
+    box.className = "chart-box";
+    box.innerHTML = `<div class="chart-hdr"><span>${sp.title}</span><span id="sub_${sp.id}" class="chart-sub">--</span></div><canvas id="${sp.id}" class="graph-cv"></canvas>`;
+    grid.appendChild(box);
+    const cv = box.querySelector("canvas");
+    cv.addEventListener("mousemove", (e) => {
+      const rect = cv.getBoundingClientRect();
+      chartHoverX = (e.clientX - rect.left) / Math.max(rect.width, 1);
+      redrawAllCharts();
+    });
+    cv.addEventListener("mouseleave", () => {
+      chartHoverX = null;
+      redrawAllCharts();
+    });
+  });
+}
+
+function getWindowedSamples() {
+  if (!graphSamples.length) return [];
+  if (graphWindowS <= 0) return graphSamples;
+  const tMax = graphSamples[graphSamples.length - 1].t_s || 0;
+  const tMin = tMax - graphWindowS;
+  let lo = 0, hi = graphSamples.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((graphSamples[mid].t_s || 0) < tMin) lo = mid + 1;
+    else hi = mid;
+  }
+  return graphSamples.slice(lo);
+}
+
+function redrawAllCharts() {
+  if (!isGraphsVisible()) return;
+  const specs = getChartSpecs();
+  const data = getWindowedSamples();
+  specs.forEach((sp) => drawSingleChart(sp, data));
+}
+
+function drawSingleChart(spec, data) {
+  const cv = document.getElementById(spec.id);
+  if (!cv) return;
+  const dpr = window.devicePixelRatio || 1;
+  const wCss = cv.clientWidth || 500;
+  const hCss = cv.clientHeight || 215;
+  if (cv.width !== Math.round(wCss * dpr) || cv.height !== Math.round(hCss * dpr)) {
+    cv.width = Math.round(wCss * dpr);
+    cv.height = Math.round(hCss * dpr);
+  }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, wCss, hCss);
+
+  const padL = 46, padR = 12, padT = 18, padB = 22;
+  const gw = Math.max(40, wCss - padL - padR);
+  const gh = Math.max(40, hCss - padT - padB);
+
+  // Compute bounds
+  let vMin = Infinity, vMax = -Infinity;
+  const computed = spec.series.map((ser) => {
+    const vals = new Array(data.length);
+    for (let i = 0; i < data.length; i++) {
+      const v = ser.fn(data[i]);
+      const ok = (v !== null && v !== undefined && Number.isFinite(v));
+      vals[i] = ok ? v : null;
+      if (ok) {
+        if (v < vMin) vMin = v;
+        if (v > vMax) vMax = v;
+      }
+    }
+    return vals;
+  });
+
+  if (!Number.isFinite(vMin) || !Number.isFinite(vMax)) {
+    vMin = -1; vMax = 1;
+  } else if (Math.abs(vMax - vMin) < 1e-4) {
+    vMin -= 1; vMax += 1;
+  } else {
+    const pad = 0.08 * (vMax - vMin);
+    vMin -= pad; vMax += pad;
+  }
+
+  const t0 = data.length ? (data[0].t_s || 0) : 0;
+  const t1 = data.length > 1 ? Math.max(t0 + 0.1, data[data.length - 1].t_s || 0) : t0 + 10;
+
+  // Grid & Y labels
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.lineWidth = 1;
+  for (let k = 0; k <= 4; k++) {
+    const yy = padT + (k * gh) / 4;
+    ctx.strokeStyle = "#21262d";
+    ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + gw, yy); ctx.stroke();
+    const yVal = vMax - (k * (vMax - vMin)) / 4;
+    ctx.fillStyle = "#8b949e";
+    ctx.textAlign = "right";
+    ctx.fillText(Math.abs(yVal) >= 100 ? yVal.toFixed(0) : yVal.toFixed(1), padL - 5, yy + 3);
+  }
+  for (let k = 0; k <= 4; k++) {
+    const xx = padL + (k * gw) / 4;
+    ctx.strokeStyle = "#1b2028";
+    ctx.beginPath(); ctx.moveTo(xx, padT); ctx.lineTo(xx, padT + gh); ctx.stroke();
+    const tVal = t0 + (k * (t1 - t0)) / 4;
+    ctx.fillStyle = "#8b949e";
+    ctx.textAlign = "center";
+    ctx.fillText(tVal.toFixed(1) + "s", xx, padT + gh + 14);
+  }
+
+  // Zero line if inside range
+  if (vMin < 0 && vMax > 0) {
+    const yZero = padT + gh - ((0 - vMin) / (vMax - vMin)) * gh;
+    ctx.strokeStyle = "#30363d";
+    ctx.beginPath(); ctx.moveTo(padL, yZero); ctx.lineTo(padL + gw, yZero); ctx.stroke();
+  }
+
+  // Plot traces
+  spec.series.forEach((ser, sIdx) => {
+    const vals = computed[sIdx];
+    ctx.strokeStyle = ser.color;
+    ctx.lineWidth = ser.dashed ? 1.2 : 1.7;
+    ctx.setLineDash(ser.dashed ? [4, 3] : []);
+    ctx.beginPath();
+    let drawing = false;
+    for (let i = 0; i < data.length; i++) {
+      const v = vals[i];
+      if (v === null) {
+        drawing = false;
+        continue;
+      }
+      const x = padL + (((data[i].t_s || 0) - t0) / (t1 - t0)) * gw;
+      const y = padT + gh - ((v - vMin) / (vMax - vMin)) * gh;
+      if (!drawing) { ctx.moveTo(x, y); drawing = true; }
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  });
+  ctx.setLineDash([]);
+
+  // Legend at top
+  let lx = padL + 4;
+  ctx.textAlign = "left";
+  let hoverIdx = data.length - 1;
+  if (chartHoverX !== null && data.length > 0) {
+    const px = chartHoverX * wCss;
+    if (px >= padL && px <= padL + gw) {
+      const tHover = t0 + ((px - padL) / gw) * (t1 - t0);
+      let bestDist = Infinity;
+      for (let i = 0; i < data.length; i++) {
+        const d = Math.abs((data[i].t_s || 0) - tHover);
+        if (d < bestDist) { bestDist = d; hoverIdx = i; }
+      }
+      const hx = padL + (((data[hoverIdx].t_s || 0) - t0) / (t1 - t0)) * gw;
+      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + gh); ctx.stroke();
+    }
+  }
+
+  const subEl = document.getElementById("sub_" + spec.id);
+  const legParts = [];
+  spec.series.forEach((ser, sIdx) => {
+    if (ser.hideLegend) return;
+    const val = (hoverIdx >= 0 && computed[sIdx][hoverIdx] !== null) ? computed[sIdx][hoverIdx] : null;
+    const vTxt = val !== null ? (Math.abs(val) >= 100 ? val.toFixed(0) : val.toFixed(1)) : "--";
+    legParts.push(`${ser.label}:${vTxt}`);
+    ctx.fillStyle = ser.color;
+    ctx.fillRect(lx, 5, 10, 3);
+    ctx.fillStyle = "#c9d1d9";
+    const lbl = `${ser.label}=${vTxt}`;
+    ctx.fillText(lbl, lx + 13, 10);
+    lx += ctx.measureText(lbl).width + 22;
+  });
+  if (subEl && data.length > 0 && hoverIdx >= 0) {
+    const tag = graphViewingSaved ? `[SAVED: ${graphViewingSaved}] ` : "";
+    subEl.textContent = `${tag}t=${(data[hoverIdx].t_s || 0).toFixed(2)}s | ${data[hoverIdx].action_state || "IDLE"}`;
+  }
+}
+
+function exportChartsPng() {
+  const cvs = Array.from(document.querySelectorAll("#charts_grid canvas.graph-cv"));
+  if (!cvs.length) return;
+  const cols = cvs.length > 1 ? 2 : 1;
+  const rows = Math.ceil(cvs.length / cols);
+  const cw = cvs[0].width;
+  const ch = cvs[0].height;
+  const out = document.createElement("canvas");
+  out.width = cols * cw + (cols + 1) * 20;
+  out.height = rows * (ch + 36) + 56;
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = "#0d1117";
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.fillStyle = "#58a6ff";
+  ctx.font = "bold 20px system-ui, sans-serif";
+  const srcTag = graphViewingSaved ? `Saved Run: ${graphViewingSaved}` : "Live Telemetry";
+  ctx.fillText(`HEBI A-2085-05G Sensor & State Graphs (${srcTag})`, 20, 34);
+  cvs.forEach((cv, idx) => {
+    const r = Math.floor(idx / cols);
+    const c = idx % cols;
+    const x = 20 + c * (cw + 20);
+    const y = 52 + r * (ch + 36);
+    const hdr = cv.parentElement.querySelector(".chart-hdr span");
+    ctx.fillStyle = "#c9d1d9";
+    ctx.font = "bold 14px system-ui, sans-serif";
+    ctx.fillText(hdr ? hdr.textContent : "", x, y + 18);
+    ctx.drawImage(cv, x, y + 26);
+  });
+  const a = document.createElement("a");
+  a.download = `hebi_graphs_${graphViewingSaved || "live"}.png`;
+  a.href = out.toDataURL("image/png");
+  a.click();
+}
+
+async function pollTelemetryLoop() {
+  if (!isGraphsVisible() || graphPaused || graphViewingSaved) return;
+  try {
+    const url = `/telemetry.json?since_seq=${graphLastSeq}&max_points=800`;
+    const r = await fetch(url);
+    const d = await r.json();
+    if (d && Array.isArray(d.samples) && d.samples.length > 0) {
+      if (graphLastSeq >= 0 && d.samples[0].seq <= graphLastSeq) {
+        graphSamples = d.samples;
+      } else {
+        graphSamples = graphSamples.concat(d.samples);
+        if (graphSamples.length > 3600) {
+          graphSamples = graphSamples.slice(graphSamples.length - 3600);
+        }
+      }
+      graphLastSeq = d.latest_seq;
+      redrawAllCharts();
+    }
+  } catch (e) {}
+}
+
+function renderRecorderStatus(rec) {
+  const dot = document.getElementById("rec_dot");
+  const badge = document.getElementById("rec_badge");
+  const stats = document.getElementById("rec_stats_txt");
+  const btnStart = document.getElementById("btn_rec_start");
+  const btnStop = document.getElementById("btn_rec_stop");
+  if (!dot || !badge || !stats) return;
+  if (rec.recording) {
+    dot.classList.add("live");
+    badge.textContent = `REC ${rec.elapsed_s.toFixed(1)}s`;
+    badge.className = "pill pill-err";
+    stats.textContent = `${rec.session_id} | ${rec.elapsed_s.toFixed(1)}s | ${rec.num_samples} samples | ${rec.num_frames} frames`;
+    if (btnStart) btnStart.disabled = true;
+    if (btnStop) btnStop.disabled = false;
+  } else {
+    dot.classList.remove("live");
+    badge.textContent = "REC IDLE";
+    badge.className = "pill pill-warn";
+    if (btnStart) btnStart.disabled = false;
+    if (btnStop) btnStop.disabled = true;
+  }
+}
+
+async function startRecording() {
+  const label = (document.getElementById("rec_label_inp").value || "").trim();
+  await api("rec_start", { label });
+}
+
+async function stopRecording() {
+  const res = await api("rec_stop", {});
+  await refreshRecordingsList();
+  if (res && res.result && res.result.session_id) {
+    const sel = document.getElementById("rec_select");
+    if (sel) sel.value = res.result.session_id;
+    updateSelectedRecordingLinks();
+  }
+}
+
+async function refreshRecordingsList() {
+  const res = await api("rec_list", {}, true);
+  if (!res || !res.ok) return;
+  savedRecList = res.recordings || [];
+  const sel = document.getElementById("rec_select");
+  if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = "";
+  if (!savedRecList.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "(No saved recordings yet)";
+    sel.appendChild(opt);
+  } else {
+    savedRecList.forEach((r) => {
+      const opt = document.createElement("option");
+      opt.value = r.session_id;
+      const tags = [
+        `${Number(r.duration_s || 0).toFixed(1)}s`,
+        `${r.num_frames || 0}f`,
+        r.has_sim_pov ? "SIM" : "",
+        r.has_transition_video ? "VID" : "",
+      ].filter(Boolean).join(" ");
+      opt.textContent = `${r.session_id} [${tags}]`;
+      sel.appendChild(opt);
+    });
+    if (prev && savedRecList.some((r) => r.session_id === prev)) sel.value = prev;
+  }
+  updateSelectedRecordingLinks();
+}
+
+function updateSelectedRecordingLinks() {
+  const sel = document.getElementById("rec_select");
+  const sid = sel ? sel.value : "";
+  const rec = savedRecList.find((r) => r.session_id === sid);
+  const showLink = (id, show, href) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.style.display = show ? "inline-block" : "none";
+    if (show) el.href = href;
+  };
+  showLink("lnk_dl_csv", !!sid, `/recordings/${encodeURIComponent(sid)}/telemetry.csv`);
+  showLink("lnk_dl_png", !!(rec && rec.has_summary_chart), `/recordings/${encodeURIComponent(sid)}/telemetry_summary.png`);
+  showLink("lnk_dl_real", !!(rec && (rec.has_real_pov_webm || rec.has_real_pov_mp4)), `/recordings/${encodeURIComponent(sid)}/real_pov.webm`);
+  showLink("lnk_dl_trans", !!(rec && (rec.has_transition_webm || rec.has_transition_video)), `/recordings/${encodeURIComponent(sid)}/sim_to_real_transition.webm`);
+  const hint = document.getElementById("replay_hint_line");
+  if (hint && sid) {
+    hint.textContent = `Reconstruct in Isaac Sim: python3 run_simulation.py --replay recordings/${sid} --headless-replay`;
+  }
+}
+
+async function loadSelectedRecording() {
+  const sid = document.getElementById("rec_select").value;
+  if (!sid) return;
+  const res = await api("rec_load", { session_id: sid });
+  if (res && res.ok && Array.isArray(res.samples)) {
+    graphViewingSaved = sid;
+    graphSamples = res.samples;
+    graphWindowS = 0;
+    document.querySelectorAll(".btn-tab[data-gwin]").forEach((b) => {
+      b.classList.toggle("active", parseInt(b.dataset.gwin, 10) === 0);
+    });
+    document.getElementById("btn_live_mode").style.display = "inline-block";
+    redrawAllCharts();
+  }
+}
+
+function switchToLiveGraphs() {
+  graphViewingSaved = null;
+  graphSamples = [];
+  graphLastSeq = -1;
+  graphWindowS = 30;
+  document.querySelectorAll(".btn-tab[data-gwin]").forEach((b) => {
+    b.classList.toggle("active", parseInt(b.dataset.gwin, 10) === 30);
+  });
+  document.getElementById("btn_live_mode").style.display = "none";
+  redrawAllCharts();
+}
+
+async function renderSelectedTransitionVideo() {
+  const sid = document.getElementById("rec_select").value;
+  if (!sid) return;
+  await api("rec_render_video", { session_id: sid, style: "showcase", show_hud: true });
+  await refreshRecordingsList();
+}
+
+document.addEventListener("change", (e) => {
+  if (e.target && e.target.id === "rec_select") updateSelectedRecordingLinks();
+});
+
 buildCube3D();
 buildPalette();
 buildSliders();
 buildColorCalGrid();
+initGraphsVisibility();
+buildChartBoxes();
+refreshRecordingsList();
 setInterval(refreshStatus, 250);
+setInterval(pollTelemetryLoop, 250);
+window.addEventListener("resize", redrawAllCharts);
 refreshStatus();
 </script>
 </body>
@@ -985,6 +1651,17 @@ class StandaloneRealSolver:
 
         self._control_thread: Optional[threading.Thread] = None
         self._vision_thread: Optional[threading.Thread] = None
+
+        # Live telemetry graph ring buffer & session recorder
+        self.telem_ring = TelemetryRingBuffer(maxlen=6000)
+        self.recorder = SessionRecorder(DEFAULT_RECORDINGS_DIR)
+        self._last_ring_sample_t: float = 0.0
+        self._last_recorded_frame_idx: int = -1
+        self._cached_scanned_stickers: int = 0
+        self._rec_initial_kociemba: Optional[str] = None
+        self._rec_scanned_kociemba: Optional[str] = None
+        self._rec_initial_cube_pose: Optional[Dict[str, Any]] = None
+        self._rec_completed_moves: List[str] = []
 
     def _init_camera_and_vision(self, cam_cfg: Dict[str, Any], wcfg: Dict[str, Any], mock_cam_cls: Any) -> None:
         if not self.enable_camera:
@@ -1109,12 +1786,21 @@ class StandaloneRealSolver:
                     if was_scanning and not self.manipulator._scan_mode_active:
                         with self._state_lock:
                             self._cube_version += 1
+                            self._cached_scanned_stickers = self.state_aggregator.total_scanned_stickers
+                            if self.state_aggregator.is_complete():
+                                k_done = self.state_aggregator.get_kociemba_string()
+                                if self._rec_scanned_kociemba is None and k_done:
+                                    self._rec_scanned_kociemba = k_done
+                                self.recorder.record_event("scan_complete", k_done or "")
 
                     while self.manipulator.completed_moves:
                         mv_done = self.manipulator.completed_moves.pop(0)
+                        self._rec_completed_moves.append(mv_done)
+                        self.recorder.record_event("move_done", mv_done)
                         with self._state_lock:
                             if apply_wca_move_to_aggregator(self.state_aggregator, mv_done):
                                 self._cube_version += 1
+                                self._cached_scanned_stickers = self.state_aggregator.total_scanned_stickers
 
                 # 2. Step physical (or mock) HEBI hardware bridge at 100 Hz
                 if self.robot.is_connected:
@@ -1161,6 +1847,60 @@ class StandaloneRealSolver:
                                 sol, latest_estimate=self.last_pose_estimate, optimize_order=True
                             )
 
+                # 4. Emit normalized sensor + state sample to live graphs (20 Hz) & recorder (50 Hz)
+                need_ring = (t0 - self._last_ring_sample_t) >= 0.048
+                is_rec = self.recorder.is_recording
+                if need_ring or is_rec:
+                    sensor_snap = self.robot.get_sensor_telemetry_dict() if self.robot.is_connected else {}
+                    grav_tau = self.kinematics.get_gravity_compensation_efforts(self.measured_q)
+                    tcp_pos, _, _ = self.kinematics.forward_kinematics(self.measured_q)
+                    est = self.last_pose_estimate
+                    if est is not None and (t0 - self._last_pose_wall_t) < 1.5:
+                        c_pos = est.position
+                        c_quat = est.quat_wxyz
+                        c_rpy = [est.yaw_deg, est.pitch_deg, est.roll_deg]
+                        c_conf = est.confidence
+                    else:
+                        c_pos = None
+                        c_quat = None
+                        c_rpy = None
+                        c_conf = 0.0
+                    downforce_cur = float(self.manipulator.active_downforce_n) if self.manipulator.is_busy else 0.0
+                    act_label = (
+                        f"{self.manipulator.active_action.value}:{self.manipulator.status_text}"
+                        if self.manipulator.is_busy
+                        else "IDLE"
+                    )
+                    sample = make_telemetry_sample(
+                        q_meas=self.measured_q,
+                        q_cmd=self.commanded_q,
+                        qd_meas=sensor_snap.get("qd"),
+                        qd_cmd=self.commanded_qd,
+                        effort_meas=sensor_snap.get("effort"),
+                        effort_grav=grav_tau,
+                        tcp_pos=tcp_pos,
+                        gripper_cmd_rad=self.gripper_rad,
+                        gripper_real_pos_rad=sensor_snap.get("gripper_pos_rad"),
+                        gripper_effort_nm=sensor_snap.get("gripper_effort_nm"),
+                        downforce_n=downforce_cur,
+                        bus_voltage_v=sensor_snap.get("bus_voltage_v") if sensor_snap else self._health.get("bus_voltage_v"),
+                        max_temp_c=sensor_snap.get("max_temp_c") if sensor_snap else self._health.get("max_temp_c"),
+                        loop_hz=self._loop_hz,
+                        cube_pos=c_pos,
+                        cube_quat_wxyz=c_quat,
+                        cube_rpy_deg=c_rpy,
+                        cube_confidence=c_conf,
+                        scanned_stickers=self._cached_scanned_stickers,
+                        frame_idx=self._last_recorded_frame_idx if is_rec else self._frame_seq,
+                        mode=self.robot.mode.value,
+                        action_state=act_label,
+                    )
+                    if need_ring:
+                        self._last_ring_sample_t = t0
+                        self.telem_ring.append(sample, wall_time=t0)
+                    if is_rec:
+                        self.recorder.record_telemetry(sample, wall_time=t0)
+
             now = time.perf_counter()
             if next_tick < now - 0.05:
                 next_tick = now + dt_nom
@@ -1184,6 +1924,26 @@ class StandaloneRealSolver:
 
                 with self._cam_lock:
                     self._recent_frames.append((rgb.copy(), depth.copy()))
+
+                if self.recorder.is_recording:
+                    with self._hw_lock:
+                        q_rec = self.measured_q.copy()
+                        qc_rec = self.commanded_q.copy()
+                        g_rec = float(self.gripper_rad)
+                        act_rec = self.manipulator.active_action.value if self.manipulator.is_busy else "IDLE"
+                    est_rec = self.last_pose_estimate
+                    f_meta = {
+                        "q_meas": [round(float(v), 5) for v in q_rec],
+                        "q_cmd": [round(float(v), 5) for v in qc_rec],
+                        "gripper_cmd_rad": round(g_rec, 4),
+                        "action_state": act_rec,
+                        "cube_pos": [round(float(v), 5) for v in est_rec.position] if est_rec is not None else None,
+                        "cube_quat_wxyz": [round(float(v), 5) for v in est_rec.quat_wxyz] if est_rec is not None else None,
+                        "cube_confidence": round(float(est_rec.confidence), 3) if est_rec is not None else 0.0,
+                    }
+                    fidx = self.recorder.record_frame(rgb, state_meta=f_meta, wall_time=t0)
+                    if fidx is not None:
+                        self._last_recorded_frame_idx = fidx
 
                 if self.hand_eye.active:
                     with self._hw_lock:
@@ -1225,6 +1985,7 @@ class StandaloneRealSolver:
                                     res = self.state_aggregator.add_observation(rgb, depth, estimate=est)
                                     if res.get("success"):
                                         self._cube_version += 1
+                                        self._cached_scanned_stickers = self.state_aggregator.total_scanned_stickers
                             elif pause_settled and self.manipulator._calibration_scan_active and est.confidence >= 0.9:
                                 with self._state_lock:
                                     for fname, vface in est.visible_faces.items():
@@ -1341,6 +2102,11 @@ class StandaloneRealSolver:
             self._vision_thread.start()
 
     def stop(self) -> None:
+        if self.recorder.is_recording:
+            try:
+                self.recorder.stop(final_metadata=self._collect_recording_final_metadata())
+            except Exception:
+                pass
         self._stop_event.set()
         if self._control_thread is not None and self._control_thread.is_alive():
             self._control_thread.join(timeout=1.5)
@@ -1357,6 +2123,77 @@ class StandaloneRealSolver:
                 self.camera.stop()
             except Exception:
                 pass
+
+    def _collect_recording_start_metadata(self) -> Dict[str, Any]:
+        with self._state_lock:
+            self._cached_scanned_stickers = self.state_aggregator.total_scanned_stickers
+            init_k = self.state_aggregator.get_kociemba_string() if self.state_aggregator.is_complete() else None
+        self._rec_initial_kociemba = init_k
+        self._rec_scanned_kociemba = init_k
+        self._rec_completed_moves = []
+        est = self.last_pose_estimate
+        if est is not None:
+            self._rec_initial_cube_pose = {
+                "pos": [float(x) for x in est.position],
+                "quat_wxyz": [float(x) for x in est.quat_wxyz],
+            }
+        else:
+            self._rec_initial_cube_pose = None
+
+        cam_meta: Dict[str, Any] = {}
+        if self.camera is not None:
+            cam_meta = {
+                "width": int(getattr(self.camera, "width", 640)),
+                "height": int(getattr(self.camera, "height", 480)),
+                "fps": int(getattr(self.camera, "fps", 30)),
+                "intrinsics_K": self.camera.get_intrinsics_matrix().tolist(),
+                "dist_coeffs": np.asarray(getattr(self.camera, "_dist_coeffs", np.zeros(5)), dtype=np.float64).tolist(),
+                "extrinsics_T_world_cam": self.camera.get_extrinsics_cam_to_world().tolist(),
+            }
+        else:
+            cam_cfg = self.cfg.get("camera", {})
+            cam_meta = {
+                "width": int(cam_cfg.get("width", 640)),
+                "height": int(cam_cfg.get("height", 480)),
+                "fps": int(cam_cfg.get("fps", 30)),
+                "extrinsics_T_world_cam": cam_cfg.get("real_extrinsics_T_world_cam"),
+            }
+
+        return {
+            "mock_mode": self.mock,
+            "control_hz": self.control_hz,
+            "robot_config": {
+                "base_offset_xyz": self.kinematics.base_offset.tolist(),
+                "gas_spring_enabled": bool(self.kinematics.enable_gas_spring_comp),
+                "joint_names": list(ARM_JOINT_NAMES),
+            },
+            "camera_intrinsics_K": cam_meta.get("intrinsics_K"),
+            "camera_dist_coeffs": cam_meta.get("dist_coeffs"),
+            "camera_extrinsics_T_world_cam": cam_meta.get("extrinsics_T_world_cam"),
+            "camera_width": cam_meta.get("width", 640),
+            "camera_height": cam_meta.get("height", 480),
+            "camera_fps": cam_meta.get("fps", 30),
+            "initial_kociemba": init_k,
+            "initial_cube_pose": self._rec_initial_cube_pose,
+        }
+
+    def _collect_recording_final_metadata(self) -> Dict[str, Any]:
+        with self._state_lock:
+            self._cached_scanned_stickers = self.state_aggregator.total_scanned_stickers
+            final_k = self.state_aggregator.get_kociemba_string() if self.state_aggregator.is_complete() else None
+        est = self.last_pose_estimate
+        if self._rec_initial_cube_pose is None and est is not None:
+            self._rec_initial_cube_pose = {
+                "pos": [float(x) for x in est.position],
+                "quat_wxyz": [float(x) for x in est.quat_wxyz],
+            }
+        return {
+            "initial_kociemba": self._rec_initial_kociemba or self._rec_scanned_kociemba,
+            "scanned_kociemba": self._rec_scanned_kociemba,
+            "final_kociemba": final_k,
+            "completed_moves": list(self._rec_completed_moves),
+            "initial_cube_pose": self._rec_initial_cube_pose,
+        }
 
     def _format_scan_summary(self) -> str:
         with self._state_lock:
@@ -1376,6 +2213,7 @@ class StandaloneRealSolver:
                 for f in CANONICAL_FACE_ORDER
             }
             assigned = self.state_aggregator.total_scanned_stickers
+            self._cached_scanned_stickers = assigned
             counts = {c: 0 for c in CANONICAL_FACE_ORDER}
             for f in CANONICAL_FACE_ORDER:
                 for c in self.state_aggregator.facelet_chars[f]:
@@ -1508,6 +2346,7 @@ class StandaloneRealSolver:
             "hand_eye": self.hand_eye.status_dict(),
             "color_calibration": self.color_calibration.status_dict(),
             "camera_settings": self._get_camera_settings_safe(),
+            "recorder": self.recorder.status_dict(),
             "twist_params": {
                 "layer_grasp_z_mm": round((self.manipulator.z_layer_grasp - self.manipulator.table_z) * 1000.0, 1),
                 "twist_tilt_deg": round(float(self.manipulator.twist_tilt_deg), 1),
@@ -1956,6 +2795,7 @@ class StandaloneRealSolver:
             with self._state_lock:
                 self.state_aggregator.reset()
                 self._cube_version += 1
+                self._cached_scanned_stickers = 0
             return {"ok": True, "message": "Cube state cleared (0/54)"}
 
         if action == "repair_cube_state":
@@ -1978,9 +2818,11 @@ class StandaloneRealSolver:
                         self.state_aggregator.facelet_colors[f] = [CANONICAL_FACE_COLORS[f] for _ in range(9)]
                         self.state_aggregator.scanned_faces.add(f)
                     self._cube_version += 1
+                    self._cached_scanned_stickers = 54
                     return {"ok": True, "message": "Cube set to Solved (54/54)"}
                 self.state_aggregator.reset()
                 self._cube_version += 1
+                self._cached_scanned_stickers = 0
                 return {"ok": True, "message": "Cube state cleared (0/54)"}
 
         if action == "set_sticker":
@@ -2014,6 +2856,7 @@ class StandaloneRealSolver:
                     self.state_aggregator.scanned_faces.discard(face)
                 self._cube_version += 1
                 tot = self.state_aggregator.total_scanned_stickers
+                self._cached_scanned_stickers = tot
             return {"ok": True, "message": f"Set {face}[{idx}] = {ch_norm or 'empty'} ({tot}/54)"}
 
         if action == "camera_lock_ae_wb":
@@ -2174,6 +3017,68 @@ class StandaloneRealSolver:
                 )
             return {"ok": True, "message": f"Solving ({len(sol.split())} moves): {sol}"}
 
+        if action == "rec_start":
+            if self.recorder.is_recording:
+                return {"ok": True, "message": f"Already recording ({self.recorder.status_dict()['session_id']})", "recorder": self.recorder.status_dict()}
+            label = str(params.get("label", ""))
+            meta = self._collect_recording_start_metadata()
+            self._last_recorded_frame_idx = -1
+            sid = self.recorder.start(label=label, metadata=meta, hz=float(params.get("hz", 50.0)))
+            self.recorder.record_event("recording_started", f"mode={self.robot.mode.value}")
+            return {"ok": True, "message": f"Recording started: {sid}", "recorder": self.recorder.status_dict()}
+
+        if action == "rec_stop":
+            if not self.recorder.is_recording:
+                return {"ok": False, "error": "No active recording."}
+            self.recorder.record_event("recording_stopped", "")
+            res = self.recorder.stop(final_metadata=self._collect_recording_final_metadata())
+            return {
+                "ok": True,
+                "message": f"Saved recording {res['session_id']} ({res['duration_s']}s, {res['num_samples']} samples, {res['num_frames']} frames)",
+                "result": res,
+                "recorder": self.recorder.status_dict(),
+            }
+
+        if action == "rec_list":
+            return {"ok": True, "recordings": list_recordings(DEFAULT_RECORDINGS_DIR)}
+
+        if action == "rec_load":
+            sid = str(params.get("session_id", "")).strip()
+            if not sid:
+                return {"ok": False, "error": "Missing session_id"}
+            try:
+                data = load_recording_as_telemetry_samples(
+                    DEFAULT_RECORDINGS_DIR / sid,
+                    max_points=int(params.get("max_points", 1500)),
+                )
+                return {"ok": True, "message": f"Loaded {len(data['samples'])} samples from {sid}", **data}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if action == "rec_render_video":
+            sid = str(params.get("session_id", "")).strip()
+            if not sid:
+                return {"ok": False, "error": "Missing session_id"}
+            try:
+                out_p = render_transition_video(
+                    session_dir=DEFAULT_RECORDINGS_DIR / sid,
+                    style=str(params.get("style", "showcase")),
+                    show_hud=bool(params.get("show_hud", True)),
+                )
+                return {"ok": True, "message": f"Rendered transition video: {out_p.name}", "video_path": str(out_p)}
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "error": f"{exc} | Reconstruct in Isaac Sim first: python3 run_simulation.py --replay recordings/{sid} --headless-replay",
+                }
+
+        if action == "rec_delete":
+            sid = str(params.get("session_id", "")).strip()
+            if not sid:
+                return {"ok": False, "error": "Missing session_id"}
+            ok = delete_recording(DEFAULT_RECORDINGS_DIR / sid)
+            return {"ok": ok, "message": f"Deleted {sid}" if ok else f"Could not delete {sid}"}
+
         return {"ok": False, "error": f"Unknown API action: {action}"}
 
 
@@ -2226,6 +3131,85 @@ def build_http_server(app: StandaloneRealSolver, host: str, port: int) -> Thread
                 self._stream_mjpeg("depth")
             elif self.path.startswith("/status.json"):
                 self._send_json(200, app.get_status_dict())
+            elif self.path.startswith("/telemetry.json"):
+                from urllib.parse import parse_qs, urlparse
+
+                qs = parse_qs(urlparse(self.path).query)
+                since_seq = int(qs.get("since_seq", ["-1"])[0])
+                win_raw = qs.get("window_s", [None])[0]
+                window_s = float(win_raw) if win_raw is not None else None
+                max_pts = int(qs.get("max_points", ["800"])[0])
+                self._send_json(200, app.telem_ring.query(since_seq=since_seq, window_s=window_s, max_points=max_pts))
+            elif self.path.startswith("/recordings/"):
+                from urllib.parse import unquote, urlparse
+
+                rel = unquote(urlparse(self.path).path[len("/recordings/") :]).strip("/")
+                parts = [p for p in rel.split("/") if p and p not in (".", "..")]
+                if len(parts) < 2:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                target = (DEFAULT_RECORDINGS_DIR / "/".join(parts)).resolve()
+                base_rec = DEFAULT_RECORDINGS_DIR.resolve()
+                if not str(target).startswith(str(base_rec) + os.sep):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if not target.is_file() and target.suffix.lower() == ".webm":
+                    mp4_src = target.with_suffix(".mp4")
+                    if mp4_src.is_file():
+                        transcode_mp4_to_webm(mp4_src, target)
+                if not target.is_file():
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                ext = target.suffix.lower()
+                ctype = {
+                    ".csv": "text/csv; charset=utf-8",
+                    ".json": "application/json",
+                    ".png": "image/png",
+                    ".jpg": "image/jpeg",
+                    ".mp4": "video/mp4",
+                    ".webm": "video/webm",
+                }.get(ext, "application/octet-stream")
+                file_size = target.stat().st_size
+                range_hdr = self.headers.get("Range")
+                start_byte, end_byte = 0, max(0, file_size - 1)
+                is_partial = False
+                if range_hdr and range_hdr.startswith("bytes=") and file_size > 0:
+                    spec = range_hdr[len("bytes=") :].split(",")[0].strip()
+                    if "-" in spec:
+                        s_str, e_str = spec.split("-", 1)
+                        if s_str:
+                            start_byte = max(0, int(s_str))
+                            end_byte = min(file_size - 1, int(e_str)) if e_str else file_size - 1
+                        elif e_str:
+                            tail = int(e_str)
+                            start_byte = max(0, file_size - tail)
+                            end_byte = file_size - 1
+                        is_partial = start_byte <= end_byte < file_size
+                length = (end_byte - start_byte + 1) if file_size > 0 else 0
+                try:
+                    self.send_response(206 if is_partial else 200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Accept-Ranges", "bytes")
+                    if is_partial:
+                        self.send_header("Content-Range", f"bytes {start_byte}-{end_byte}/{file_size}")
+                    if ext == ".csv":
+                        self.send_header("Content-Disposition", f'attachment; filename="{parts[0]}_{target.name}"')
+                    self.send_header("Content-Length", str(length))
+                    self.end_headers()
+                    with target.open("rb") as f:
+                        f.seek(start_byte)
+                        rem = length
+                        while rem > 0:
+                            chunk = f.read(min(262144, rem))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            rem -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
             elif self.path.startswith("/calibration_sheet.pdf"):
                 pdf_path = WORKSPACE_ROOT / "assets" / "aruco_hand_eye_calibration_sheet.pdf"
                 if pdf_path.exists():

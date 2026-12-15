@@ -40,8 +40,10 @@ COPY src/hebi_isaac/hand_eye_calibration.py /app/src/hebi_isaac/hand_eye_calibra
 COPY src/hebi_isaac/cube_pose_estimator.py /app/src/hebi_isaac/cube_pose_estimator.py
 COPY src/hebi_isaac/manipulator.py /app/src/hebi_isaac/manipulator.py
 COPY src/hebi_isaac/remote_protocol.py /app/src/hebi_isaac/remote_protocol.py
+COPY src/hebi_isaac/session_recorder.py /app/src/hebi_isaac/session_recorder.py
 COPY scripts/robot_agent.py /app/scripts/robot_agent.py
 COPY scripts/real_solver_app.py /app/scripts/real_solver_app.py
+COPY scripts/make_transition_video.py /app/scripts/make_transition_video.py
 COPY scripts/live_camera_web_viewer.py /app/scripts/live_camera_web_viewer.py
 COPY scripts/test_real_connection.py /app/scripts/test_real_connection.py
 COPY scripts/generate_aruco_marker.py /app/scripts/generate_aruco_marker.py
