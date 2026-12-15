@@ -924,7 +924,8 @@ class RubiksManipulator:
     def _build_celebration_segments(self, include_entry_clear: bool = False) -> List[ManipSegment]:
         """
         Simple, cute, hardware-safe victory celebration:
-          1. Hover high above the solved cube (`Z = +350 mm`) with the gripper facing straight UP (`beta = -180 deg`).
+          1. Lower the forearm smoothly down over the cube while simultaneously rotating the wrist
+             forward & UP (`J4` positive -> `+145 deg`, `beta ~ +138 deg`).
           2. Open & close the gripper twice ("puk-puk!") while facing up.
           3. Glide smoothly back to `Observe Clear` so the solved cube stays framed on camera.
         """
@@ -945,12 +946,11 @@ class RubiksManipulator:
             )
 
         cx, cy = float(self.nominal_xy[0]), float(self.nominal_xy[1])
-        p_hover_up = np.array([cx, cy, self.table_z + 0.35], dtype=np.float64)
-        q_face_up_raw = self.kinematics.solve_5dof_pose(
-            target_pos_world=p_hover_up,
-            pitch_beta_deg=-180.0,
-            roll_gamma_deg=0.0,
-            seed_joints=self.observe_clear_joints,
+        q1_cube = float(self.kinematics.compute_radial_plane_angle(np.array([cx, cy, self.table_z + 0.35])))
+        # Simultaneous arm lower (`j4_z` drops ~200 mm from Observe Clear) + forward-up wrist flip (`J4 = +145 deg`)
+        q_face_up_raw = np.array(
+            [q1_cube, math.radians(108.0), math.radians(115.0), math.radians(145.0), 0.0],
+            dtype=np.float64,
         )
         q_face_up = self._safe_celebration_pose(q_face_up_raw, g_open)
         if q_face_up is None:
@@ -958,14 +958,14 @@ class RubiksManipulator:
 
         segs.extend(
             [
-                ManipSegment("Celebrate: Face Up", 0.80, g_open, target_joints=q_face_up.copy(), fast_transit=True),
+                ManipSegment("Celebrate: Face Up", 0.90, g_open, target_joints=q_face_up.copy(), fast_transit=True),
                 ManipSegment("Celebrate: Puk 1!",  0.22, g_puk,  target_joints=q_face_up.copy(), fast_transit=True),
                 ManipSegment("Celebrate: Open 1",  0.22, g_open, target_joints=q_face_up.copy(), fast_transit=True),
                 ManipSegment("Celebrate: Puk 2!",  0.22, g_puk,  target_joints=q_face_up.copy(), fast_transit=True),
                 ManipSegment("Celebrate: Open 2",  0.26, g_open, target_joints=q_face_up.copy(), fast_transit=True),
                 ManipSegment(
                     "Celebrate: Observe Solved",
-                    0.75,
+                    0.85,
                     g_open,
                     target_joints=self.observe_clear_joints.copy(),
                     fast_transit=True,
