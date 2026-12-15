@@ -46,6 +46,7 @@ for _env_k in (
 
 import cv2
 import numpy as np
+from scipy.spatial.transform import Rotation as R
 
 cv2.setNumThreads(2)
 
@@ -56,7 +57,10 @@ if str(WORKSPACE_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT / "scripts"))
 
 from hebi_isaac.cube_pose_estimator import (
+    CANONICAL_FACE_COLORS,
     CANONICAL_FACE_ORDER,
+    CANONICAL_NORMALS,
+    FACE_GRIDS,
     CubePoseEstimate,
     CubeStateAggregator,
     RubiksCubePoseEstimator,
@@ -82,6 +86,65 @@ from hebi_isaac.real_hardware import ControlBridgeMode
 SOLVED_KOCIEMBA_STRING = "UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB"
 
 
+def _build_wca_cw_perms() -> Dict[str, List[int]]:
+    """Precompute exact 54-sticker quarter-turn CW permutations from FACE_GRIDS."""
+    slot_lookup: Dict[Tuple[Tuple[int, int, int], Tuple[int, int, int]], int] = {}
+    slots: List[Tuple[Tuple[int, int, int], Tuple[int, int, int]]] = []
+    for f_i, f in enumerate(CANONICAL_FACE_ORDER):
+        n = tuple(int(round(v)) for v in CANONICAL_NORMALS[f])
+        for idx, coord in enumerate(FACE_GRIDS[f]):
+            slot_lookup[(coord, n)] = f_i * 9 + idx
+            slots.append((coord, n))
+
+    perms: Dict[str, List[int]] = {}
+    for f in CANONICAL_FACE_ORDER:
+        axis = CANONICAL_NORMALS[f]
+        rot = R.from_rotvec(axis * (math.pi * 0.5)).as_matrix()
+        perm = list(range(54))
+        for dst_idx, (coord, norm) in enumerate(slots):
+            if int(round(float(np.dot(np.asarray(coord, dtype=np.float64), axis)))) == 1:
+                src_coord = tuple(int(round(v)) for v in (rot.T @ np.asarray(coord, dtype=np.float64)))
+                src_norm = tuple(int(round(v)) for v in (rot.T @ np.asarray(norm, dtype=np.float64)))
+                perm[dst_idx] = slot_lookup[(src_coord, src_norm)]
+        perms[f] = perm
+    return perms
+
+
+_WCA_CW_PERMS: Dict[str, List[int]] = _build_wca_cw_perms()
+
+
+def apply_wca_move_to_aggregator(aggregator: CubeStateAggregator, move_token: str) -> bool:
+    """Apply a single WCA face move (`U`, `U'`, `U2`, ...) to `aggregator` if it holds stickers."""
+    clean = move_token.strip().upper()
+    if not clean or clean[0] not in _WCA_CW_PERMS:
+        return False
+    if aggregator.total_scanned_stickers == 0:
+        return False
+    face = clean[0]
+    suffix = clean[1:]
+    turns = 2 if suffix == "2" else (3 if suffix == "'" else 1)
+    perm = _WCA_CW_PERMS[face]
+
+    flat_chars: List[Optional[str]] = []
+    flat_colors: List[Optional[str]] = []
+    for f in CANONICAL_FACE_ORDER:
+        flat_chars.extend(aggregator.facelet_chars[f])
+        flat_colors.extend(aggregator.facelet_colors[f])
+
+    for _ in range(turns):
+        flat_chars = [flat_chars[p] for p in perm]
+        flat_colors = [flat_colors[p] for p in perm]
+
+    for f_i, f in enumerate(CANONICAL_FACE_ORDER):
+        aggregator.facelet_chars[f] = flat_chars[f_i * 9 : (f_i + 1) * 9]
+        aggregator.facelet_colors[f] = flat_colors[f_i * 9 : (f_i + 1) * 9]
+        if all(c is not None for c in aggregator.facelet_chars[f]):
+            aggregator.scanned_faces.add(f)
+        else:
+            aggregator.scanned_faces.discard(f)
+    return True
+
+
 DASHBOARD_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -97,45 +160,114 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   body { margin: 0; padding: 12px; background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, sans-serif; font-size: 13px; }
   .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px; }
   .brand { font-size: 16px; font-weight: 700; color: #58a6ff; }
-  .status-line { font-family: monospace; color: #7ee787; font-size: 12px; }
+  .status-line { font-family: monospace; color: #7ee787; font-size: 12px; margin-top: 2px; }
+  .toast { font-family: monospace; font-size: 12px; color: #58a6ff; min-height: 16px; margin-top: 2px; }
   .estop-group { display: flex; gap: 8px; align-items: center; }
-  .btn { border: 1px solid var(--border); background: #21262d; color: var(--fg); padding: 6px 11px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; transition: background 0.12s; }
+  .btn { border: 1px solid var(--border); background: #21262d; color: var(--fg); padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; transition: background 0.12s, border-color 0.12s; }
   .btn:hover { background: #30363d; }
+  .btn-sm { padding: 4px 8px; font-size: 11px; }
   .btn-primary { background: #1f6feb; border-color: #388bfd; }
   .btn-primary:hover { background: #388bfd; }
   .btn-green { background: #238636; border-color: #2ea043; }
   .btn-green:hover { background: #2ea043; }
   .btn-amber { background: #9e6a03; border-color: #d29922; }
   .btn-amber:hover { background: #bb8009; }
-  .btn-estop { background: var(--red); border-color: var(--red-hi); color: #fff; font-size: 14px; padding: 8px 18px; letter-spacing: 0.4px; }
+  .btn-active { box-shadow: 0 0 0 1px #fff inset; }
+  .btn-estop { background: var(--red); border-color: var(--red-hi); color: #fff; font-size: 14px; padding: 8px 16px; letter-spacing: 0.4px; }
   .btn-estop:hover { background: var(--red-hi); }
-  .layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); gap: 12px; align-items: start; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr); gap: 12px; align-items: start; }
   @media (max-width: 1020px) { .layout { grid-template-columns: 1fr; } }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
-  .card h3 { margin: 0 0 8px 0; font-size: 13px; color: #f0b429; text-transform: uppercase; letter-spacing: 0.5px; }
+  .card-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .card h3 { margin: 0; font-size: 13px; color: #f0b429; text-transform: uppercase; letter-spacing: 0.5px; }
   .cams { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   @media (max-width: 720px) { .cams { grid-template-columns: 1fr; } }
   .cam-box { background: #000; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-  .cam-box .cap { padding: 5px 9px; background: #1c2128; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
+  .cam-box .cap { padding: 4px 9px; background: #1c2128; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); }
   .cam-box img { width: 100%; height: auto; display: block; }
   .row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; align-items: center; }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre-wrap; color: #c9d1d9; background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
-  .move-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; margin-bottom: 6px; }
+  .row:last-child { margin-bottom: 0; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre-wrap; color: #c9d1d9; background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 7px 8px; }
+  .move-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; }
   .pill { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; font-family: monospace; }
   .pill-ok { background: rgba(46,160,67,0.2); color: #7ee787; border: 1px solid #2ea043; }
   .pill-warn { background: rgba(210,153,34,0.2); color: #f0b429; border: 1px solid #d29922; }
   .pill-err { background: rgba(218,54,51,0.25); color: #ff7b72; border: 1px solid #f85149; }
-  .toast { font-family: monospace; font-size: 12px; color: #58a6ff; min-height: 18px; margin-top: 4px; }
   label.chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
-  .slider-row { display: grid; grid-template-columns: 92px 1fr 56px; gap: 8px; align-items: center; margin-bottom: 4px; }
+  .slider-row { display: grid; grid-template-columns: 88px 1fr 50px; gap: 8px; align-items: center; margin-bottom: 4px; }
   input[type=range] { width: 100%; }
+  .num-inp { background: #0d1117; color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 2px 5px; font-size: 12px; }
+  details.subsec { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 7px; }
+  details.subsec summary, details.card-collapse summary { cursor: pointer; font-weight: 600; color: #c9d1d9; font-size: 12px; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+  details.card-collapse summary { color: #f0b429; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; }
+  details.subsec summary::after, details.card-collapse summary::after { content: "+"; font-family: monospace; font-size: 14px; color: var(--muted); }
+  details[open] > summary::after { content: "-"; }
+  details.subsec > .subbody, details.card-collapse > .subbody { margin-top: 8px; }
+
+  /* Lightweight CSS 3D Cube & Manual Painter */
+  .cube-panel { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 12px; align-items: start; }
+  @media (max-width: 720px) { .cube-panel { grid-template-columns: 1fr; } }
+  .cube-stage {
+    width: 220px; height: 210px; perspective: 640px;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at center, #1b222c 0%, #0d1117 75%);
+    border: 1px solid var(--border); border-radius: 8px;
+    user-select: none; touch-action: none; cursor: grab;
+  }
+  .cube-stage:active { cursor: grabbing; }
+  .cube-3d {
+    width: 126px; height: 126px; position: relative;
+    transform-style: preserve-3d;
+    transform: rotateX(-26deg) rotateY(-38deg);
+  }
+  .cube-face {
+    position: absolute; inset: 0;
+    background: #10141a; border: 1px solid #2d3540; border-radius: 5px;
+    padding: 4px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    backface-visibility: hidden;
+  }
+  .f-F { transform: translateZ(63px); }
+  .f-B { transform: rotateY(180deg) translateZ(63px); }
+  .f-R { transform: rotateY(90deg) translateZ(63px); }
+  .f-L { transform: rotateY(-90deg) translateZ(63px); }
+  .f-U { transform: rotateX(90deg) translateZ(63px); }
+  .f-D { transform: rotateX(-90deg) translateZ(63px); }
+  .stk {
+    border-radius: 4px; border: 1px solid rgba(0,0,0,0.55);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 11px; cursor: pointer;
+    transition: outline 0.08s;
+  }
+  .stk:not(.stk-center):hover { outline: 2px solid #fff; outline-offset: -1px; }
+  .stk-center { cursor: default; font-size: 11px; box-shadow: inset 0 0 0 2px rgba(0,0,0,0.28); }
+  .c-U { background: #f3f4f6; color: #111827; }
+  .c-R { background: #2563eb; color: #ffffff; }
+  .c-F { background: #dc2626; color: #ffffff; }
+  .c-D { background: #facc15; color: #111827; }
+  .c-L { background: #16a34a; color: #ffffff; }
+  .c-B { background: #f97316; color: #111827; }
+  .c-unk { background: #262c36; color: #8b949e; border: 1px dashed #4b5563; }
+
+  .palette { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-bottom: 8px; }
+  .swatch {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border);
+    background: #21262d; color: var(--fg); cursor: pointer; font-size: 11px; font-weight: 600;
+  }
+  .swatch.active { border-color: #fff; box-shadow: 0 0 0 1px #fff; background: #2c333d; }
+  .swatch-dot { width: 13px; height: 13px; border-radius: 3px; border: 1px solid rgba(0,0,0,0.5); flex-shrink: 0; }
+  .swatch-cnt { font-family: monospace; font-size: 11px; color: var(--muted); }
+  .swatch-cnt.ok { color: #7ee787; }
+  .swatch-cnt.bad { color: #ff7b72; }
+  .hint-xs { font-size: 11px; color: var(--muted); margin-top: 4px; }
 </style>
 </head>
 <body>
   <div class="topbar">
     <div>
-      <div class="brand">HEBI A-2085-05G Standalone Real-Robot Solver (Ubuntu Local)</div>
+      <div class="brand">HEBI A-2085-05G Real-Robot Solver</div>
       <div id="hw_line" class="status-line">Connecting to local solver...</div>
+      <div id="toast" class="toast"></div>
     </div>
     <div class="estop-group">
       <span id="mode_pill" class="pill pill-warn">SIM_ONLY</span>
@@ -147,7 +279,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   <div class="layout">
     <div>
       <div class="card">
-        <h3>Live Intel RealSense D435i RGB-D Perception</h3>
+        <div class="card-hdr">
+          <h3>Live Intel RealSense D435i RGB-D</h3>
+          <span id="cam_badge" class="pill pill-warn">Camera</span>
+        </div>
         <div class="cams">
           <div class="cam-box">
             <div class="cap">Annotated RGB (640 &times; 480)</div>
@@ -162,93 +297,77 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <h3>54-Sticker Unwrapped Cube Net &amp; Telemetry</h3>
-        <div id="scan_box" class="mono">Scan: 0/54 stickers</div>
-        <div id="telem_box" class="mono" style="margin-top:8px;">Joints: --</div>
+        <div class="card-hdr">
+          <h3>Cube State, Manual Color &amp; Solve</h3>
+          <span id="cube_valid_pill" class="pill pill-warn">0/54</span>
+        </div>
+        <div class="cube-panel">
+          <div>
+            <div id="cube_stage" class="cube-stage" title="Drag to rotate 3D cube. Click sticker to paint.">
+              <div id="cube_3d" class="cube-3d"></div>
+            </div>
+            <div class="row" style="margin-top:6px;justify-content:space-between;">
+              <button class="btn btn-sm" onclick="setCubeView(-26, -38)">Top-Front</button>
+              <button class="btn btn-sm" onclick="setCubeView(28, 142)">Bot-Back</button>
+              <button class="btn btn-sm" onclick="snapToRealView()">Sync View</button>
+            </div>
+            <div id="real_orient_line" class="hint-xs" style="font-family:monospace;">Real Pose: waiting...</div>
+          </div>
+
+          <div>
+            <div id="palette" class="palette"></div>
+            <div class="hint-xs" style="margin-bottom:8px;">Click any sticker on 3D cube to paint (Right-click to clear, Drag to orbit, Keys 1-6). Centers U/R/F/D/L/B are fixed.</div>
+            <div class="row">
+              <button class="btn btn-primary" onclick="api('scan_full_cube')">Scan Cube</button>
+              <button class="btn btn-green" onclick="api('solve_scanned')">Solve</button>
+              <button class="btn btn-green" onclick="api('scan_and_solve')">Scan &amp; Solve</button>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" onclick="api('set_cube_preset', {preset:'solved'})">Set Solved</button>
+              <button class="btn btn-sm" onclick="api('reset_scan')">Clear</button>
+            </div>
+            <div id="scan_box" class="mono" style="margin-top:6px;">Manipulator: Idle</div>
+          </div>
+        </div>
       </div>
     </div>
 
     <div>
       <div class="card">
-        <h3>1. HEBI Ethernet Hardware &amp; Safety Mode</h3>
+        <div class="card-hdr">
+          <h3>1. Arm Hardware, Mode &amp; Telemetry</h3>
+          <span id="conn_pill" class="pill pill-warn">DISCONNECTED</span>
+        </div>
         <div class="row">
-          <button class="btn" onclick="api('scan_network')">Scan Ethernet</button>
-          <button class="btn btn-primary" onclick="api('connect')">Connect Arm</button>
+          <button class="btn" onclick="api('scan_network')">Scan</button>
+          <button id="btn_connect" class="btn btn-primary" onclick="api('connect')">Connect Arm</button>
           <button class="btn" onclick="api('disconnect')">Disconnect</button>
+          <label class="chk" style="margin-left:auto;"><input id="gas_spring_cb" type="checkbox" onchange="api('set_gas_spring', {enabled:this.checked})" /> Gas Spring (-7 Nm)</label>
         </div>
         <div class="row">
-          <button class="btn" onclick="api('set_mode', {mode:'SIM_ONLY'})">SIM_ONLY</button>
-          <button class="btn btn-amber" onclick="api('set_mode', {mode:'REAL_TO_SIM'})">REAL_TO_SIM (Teach)</button>
-          <button class="btn btn-green" onclick="api('set_mode', {mode:'SIM_TO_REAL'})">SIM_TO_REAL</button>
+          <button id="mode_SIM_ONLY" class="btn" onclick="api('set_mode', {mode:'SIM_ONLY'})">SIM_ONLY</button>
+          <button id="mode_REAL_TO_SIM" class="btn btn-amber" onclick="api('set_mode', {mode:'REAL_TO_SIM'})">REAL_TO_SIM (Teach)</button>
+          <button id="mode_SIM_TO_REAL" class="btn btn-green" onclick="api('set_mode', {mode:'SIM_TO_REAL'})">SIM_TO_REAL</button>
         </div>
-        <div class="row">
-          <label class="chk"><input id="gas_spring_cb" type="checkbox" onchange="api('set_gas_spring', {enabled:this.checked})" /> Shoulder Gas Spring (-7 Nm)</label>
-          <button class="btn" onclick="api('calibrate_aruco')">Single-Shot Table ArUco</button>
-        </div>
-        <div id="toast" class="toast"></div>
+        <div id="telem_box" class="mono">Joints: --</div>
       </div>
 
       <div class="card">
-        <h3>1B. Eye-to-Hand + Front Table Calibration (Recommended)</h3>
-        <div class="row">
-          <a class="btn" href="/calibration_sheet.pdf" target="_blank" style="text-decoration:none;">Print 2-in-1 ArUco PDF</a>
-          <button class="btn btn-amber" onclick="api('hand_eye_hold_cube', {hold:true})">Grip Cube (Hold)</button>
-          <button class="btn" onclick="api('hand_eye_hold_cube', {hold:false})">Release Cube</button>
-        </div>
-        <div class="row" style="font-size:12px;color:var(--muted);">
-          Cube ID <input id="he_cid" type="number" value="1" min="0" max="49" style="width:46px;background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;" />
-          mm <input id="he_cmm" type="number" value="35" min="15" max="100" step="0.5" style="width:52px;background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;" />
-          Table ID <input id="he_tid" type="number" value="0" min="0" max="49" style="width:46px;background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;" />
-          mm <input id="he_tmm" type="number" value="50" min="15" max="150" step="0.5" style="width:52px;background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;" />
+        <div class="card-hdr">
+          <h3>2. Arm Manipulation &amp; Face Twists</h3>
+          <button class="btn btn-sm btn-amber" onclick="api('cancel_action')">Stop Action</button>
         </div>
         <div class="row">
-          <button class="btn btn-primary" onclick="startHandEye()">Start Eye-to-Hand (Teach + Auto)</button>
-          <button class="btn" onclick="api('hand_eye_capture')">Capture Pose</button>
-          <button class="btn" onclick="api('hand_eye_undo')">Undo</button>
-          <button class="btn" onclick="resetHandEye()">Reset</button>
-          <button class="btn" onclick="api('hand_eye_stop')">Exit Cal</button>
-        </div>
-        <div class="row">
-          <button class="btn btn-green" onclick="api('hand_eye_solve')">Solve Camera Pose</button>
-          <button class="btn btn-green" onclick="calibrateTable()">Calibrate Table (ID 0) &amp; Save</button>
-        </div>
-        <div id="he_box" class="mono">Eye-to-Hand: Idle (0/12 poses)</div>
-      </div>
-
-      <div class="card">
-        <h3>2. Autonomous Cube Scan &amp; Physical Solve</h3>
-        <div class="row">
-          <button class="btn btn-primary" onclick="api('scan_full_cube')">Scan Full Cube (54/54)</button>
-          <button class="btn btn-green" onclick="api('solve_scanned')">Solve Scanned</button>
-          <button class="btn btn-green" onclick="api('scan_and_solve')">Scan &amp; Solve (Auto)</button>
-        </div>
-        <div class="row">
-          <button class="btn" onclick="api('reset_scan')">Reset Scan</button>
-          <button class="btn" onclick="api('action', {action:'OBSERVE_CLEAR'})">Park Camera Clear</button>
-          <button class="btn" onclick="api('reset_home')">Home Pose</button>
-          <button class="btn btn-amber" onclick="api('cancel_action')">Stop Action</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3>3. Manipulation Primitives &amp; Single Face Twists</h3>
-        <div class="row">
+          <button class="btn" onclick="api('reset_home')">Home</button>
+          <button class="btn" onclick="api('action', {action:'OBSERVE_CLEAR'})">Park Clear</button>
           <button class="btn" onclick="api('action', {action:'HOVER'})">Hover</button>
           <button class="btn" onclick="api('action', {action:'ALIGN_CUBE'})">Align Cube</button>
           <button class="btn" onclick="api('action', {action:'PICK_AND_PLACE'})">Pick &amp; Place</button>
-          <button class="btn" onclick="api('set_gripper', {rad:0.02})">Gripper Open</button>
-          <button class="btn" onclick="api('set_gripper', {rad:0.53})">Clamp Cube</button>
         </div>
-        <div class="row" style="font-size:12px;color:var(--muted);">
-          <button class="btn btn-amber" onclick="api('auto_calibrate_gripper', {open_travel_rad: parseFloat(document.getElementById('grip_open_rad').value || '0.72')})">Auto-Home Gripper (Torque Close + Open)</button>
-          Open Travel <input id="grip_open_rad" type="number" value="0.72" min="0.25" max="1.15" step="0.05" style="width:56px;background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;" /> rad
-        </div>
-        <div class="row" style="font-size:12px;color:var(--muted);">
-          Layer Z <input id="tw_lz_mm" type="number" value="38.0" min="25" max="62" step="1.0" style="width:48px;background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;" /> mm
-          Tilt <input id="tw_tilt_deg" type="number" value="50" min="35" max="65" step="1" style="width:44px;background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;" />&deg;
-          Press <input id="tw_fz_n" type="number" value="3.5" min="1.5" max="10.0" step="0.5" style="width:44px;background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;" /> N
-          Grip <input id="tw_grip_n" type="number" value="32.5" min="8" max="45" step="1.0" style="width:48px;background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;" /> N
-          <button class="btn" onclick="api('set_twist_params', {layer_grasp_z_mm: parseFloat(document.getElementById('tw_lz_mm').value), twist_tilt_deg: parseFloat(document.getElementById('tw_tilt_deg').value), twist_downforce_n: parseFloat(document.getElementById('tw_fz_n').value), grip_force_n: parseFloat(document.getElementById('tw_grip_n').value)})">Apply &amp; Save</button>
+        <div class="row">
+          <span style="font-size:12px;color:var(--muted);">Gripper:</span>
+          <button class="btn btn-sm" onclick="api('set_gripper', {rad:0.02})">Open</button>
+          <button class="btn btn-sm" onclick="api('set_gripper', {rad:0.53})">Clamp</button>
         </div>
         <div class="move-grid">
           <button class="btn" onclick="api('robot_move', {move:'U'})">U</button>
@@ -264,12 +383,59 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <button class="btn" onclick="api('robot_move', {move:'B'})">B</button>
           <button class="btn" onclick="api('robot_move', {move:&quot;B'&quot;})">B'</button>
         </div>
+
+        <details class="subsec">
+          <summary>Twist &amp; Gripper Tuning</summary>
+          <div class="subbody">
+            <div class="row" style="font-size:12px;color:var(--muted);">
+              <button class="btn btn-sm btn-amber" onclick="api('auto_calibrate_gripper', {open_travel_rad: parseFloat(document.getElementById('grip_open_rad').value || '0.72')})">Auto-Home Gripper</button>
+              Open Travel <input id="grip_open_rad" class="num-inp" type="number" value="0.72" min="0.25" max="1.15" step="0.05" style="width:54px;" /> rad
+            </div>
+            <div class="row" style="font-size:12px;color:var(--muted);">
+              Z <input id="tw_lz_mm" class="num-inp" type="number" value="38.0" min="25" max="62" step="1.0" style="width:46px;" />mm
+              Tilt <input id="tw_tilt_deg" class="num-inp" type="number" value="50" min="35" max="65" step="1" style="width:42px;" />&deg;
+              Press <input id="tw_fz_n" class="num-inp" type="number" value="3.5" min="1.5" max="10.0" step="0.5" style="width:42px;" />N
+              Grip <input id="tw_grip_n" class="num-inp" type="number" value="32.5" min="8" max="45" step="1.0" style="width:46px;" />N
+              <button class="btn btn-sm" onclick="api('set_twist_params', {layer_grasp_z_mm: parseFloat(document.getElementById('tw_lz_mm').value), twist_tilt_deg: parseFloat(document.getElementById('tw_tilt_deg').value), twist_downforce_n: parseFloat(document.getElementById('tw_fz_n').value), grip_force_n: parseFloat(document.getElementById('tw_grip_n').value)})">Apply &amp; Save</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="subsec">
+          <summary>Manual Joint Jog [rad] (SIM_TO_REAL)</summary>
+          <div id="sliders" class="subbody"></div>
+        </details>
       </div>
 
-      <div class="card">
-        <h3>4. Manual Joint Jog [rad] (Active in SIM_TO_REAL when Idle)</h3>
-        <div id="sliders"></div>
-      </div>
+      <details id="cal_card" class="card card-collapse">
+        <summary>3. Camera &amp; Table Calibration</summary>
+        <div class="subbody">
+          <div class="row">
+            <a class="btn btn-sm" href="/calibration_sheet.pdf" target="_blank" style="text-decoration:none;">Print ArUco PDF</a>
+            <button class="btn btn-sm" onclick="api('calibrate_aruco')">Quick Table ArUco</button>
+            <button class="btn btn-sm btn-amber" onclick="api('hand_eye_hold_cube', {hold:true})">Hold Cube (Teach)</button>
+            <button class="btn btn-sm" onclick="api('hand_eye_hold_cube', {hold:false})">Release</button>
+          </div>
+          <div class="row" style="font-size:12px;color:var(--muted);">
+            Cube ID <input id="he_cid" class="num-inp" type="number" value="1" min="0" max="49" style="width:42px;" />
+            <input id="he_cmm" class="num-inp" type="number" value="35" min="15" max="100" step="0.5" style="width:48px;" />mm
+            Table ID <input id="he_tid" class="num-inp" type="number" value="0" min="0" max="49" style="width:42px;" />
+            <input id="he_tmm" class="num-inp" type="number" value="50" min="15" max="150" step="0.5" style="width:48px;" />mm
+          </div>
+          <div class="row">
+            <button class="btn btn-sm btn-primary" onclick="startHandEye()">Start Eye-to-Hand</button>
+            <button class="btn btn-sm" onclick="api('hand_eye_capture')">Capture</button>
+            <button class="btn btn-sm" onclick="api('hand_eye_undo')">Undo</button>
+            <button class="btn btn-sm" onclick="resetHandEye()">Reset</button>
+            <button class="btn btn-sm" onclick="api('hand_eye_stop')">Exit</button>
+          </div>
+          <div class="row">
+            <button class="btn btn-sm btn-green" onclick="api('hand_eye_solve')">Solve Cam Pose</button>
+            <button class="btn btn-sm btn-green" onclick="calibrateTable()">Calibrate Table &amp; Save</button>
+          </div>
+          <div id="he_box" class="mono">Eye-to-Hand: Idle (0/12 poses)</div>
+        </div>
+      </details>
     </div>
   </div>
 
@@ -277,9 +443,195 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 const JOINT_NAMES = ["J1_base", "J2_shoulder", "J3_elbow", "J4_wrist1", "J6_wrist3"];
 const J_MIN = [-3.0, -0.35, 0.25, -2.5, -3.14159];
 const J_MAX = [3.0, 2.55, 2.85, 2.5, 3.14159];
+const FACES = ["U", "R", "F", "D", "L", "B"];
+const BRUSHES = [
+  { char: "U", name: "White",  hex: "#f3f4f6" },
+  { char: "R", name: "Blue",   hex: "#2563eb" },
+  { char: "F", name: "Red",    hex: "#dc2626" },
+  { char: "D", name: "Yellow", hex: "#facc15" },
+  { char: "L", name: "Green",  hex: "#16a34a" },
+  { char: "B", name: "Orange", hex: "#f97316" },
+  { char: null, name: "Erase", hex: "#262c36" }
+];
+
 let draggingSlider = false;
 let twistInputsInit = false;
 let currentCmdQ = [0, 1.1, 1.35, 0, 0];
+let activeBrush = "U";
+let lastCubeVersion = -1;
+let lastCubeState = null;
+let rotX = -26, rotY = -38;
+const stickerEls = {};
+
+function buildCube3D() {
+  const cubeEl = document.getElementById("cube_3d");
+  cubeEl.innerHTML = "";
+  FACES.forEach((f) => {
+    const faceEl = document.createElement("div");
+    faceEl.className = `cube-face f-${f}`;
+    stickerEls[f] = [];
+    for (let idx = 0; idx < 9; idx++) {
+      const stk = document.createElement("div");
+      stk.className = idx === 4 ? `stk stk-center c-${f}` : "stk c-unk";
+      stk.dataset.face = f;
+      stk.dataset.idx = String(idx);
+      stk.textContent = idx === 4 ? f : "";
+      if (idx !== 4) {
+        stk.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          paintSticker(f, idx, null);
+        });
+      }
+      faceEl.appendChild(stk);
+      stickerEls[f].push(stk);
+    }
+    cubeEl.appendChild(faceEl);
+  });
+
+  // Lightweight drag-to-orbit + click-to-paint (zero rAF loop)
+  const stage = document.getElementById("cube_stage");
+  let dragging = false, moved = false, sx = 0, sy = 0, clickTarget = null;
+  stage.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    moved = false;
+    sx = e.clientX;
+    sy = e.clientY;
+    clickTarget = e.target.closest(".stk");
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - sx;
+    const dy = e.clientY - sy;
+    if (!moved && Math.hypot(dx, dy) > 5) moved = true;
+    if (moved) {
+      sx = e.clientX;
+      sy = e.clientY;
+      const sign = Math.cos(rotX * Math.PI / 180) >= 0 ? 1 : -1;
+      rotY += dx * 0.55 * sign;
+      rotX = Math.max(-179, Math.min(179, rotX - dy * 0.55));
+      cubeEl.style.transform = `rotateX(${rotX.toFixed(1)}deg) rotateY(${rotY.toFixed(1)}deg)`;
+    }
+  });
+  const endDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    if (!moved && clickTarget && clickTarget.dataset.face) {
+      const f = clickTarget.dataset.face;
+      const idx = parseInt(clickTarget.dataset.idx, 10);
+      if (idx !== 4) paintSticker(f, idx, activeBrush);
+    }
+    clickTarget = null;
+  };
+  stage.addEventListener("pointerup", endDrag);
+  stage.addEventListener("pointercancel", endDrag);
+}
+
+function setCubeView(rx, ry) {
+  rotX = rx;
+  rotY = ry;
+  document.getElementById("cube_3d").style.transform = `rotateX(${rotX.toFixed(1)}deg) rotateY(${rotY.toFixed(1)}deg)`;
+}
+
+function snapToRealView() {
+  if (lastCubeState && lastCubeState.real_view_rx_ry) {
+    setCubeView(lastCubeState.real_view_rx_ry[0], lastCubeState.real_view_rx_ry[1]);
+  }
+}
+
+function buildPalette() {
+  const pal = document.getElementById("palette");
+  pal.innerHTML = "";
+  BRUSHES.forEach((b, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "swatch" + (b.char === activeBrush ? " active" : "");
+    btn.dataset.char = b.char === null ? "ERASE" : b.char;
+    const keyHint = idx < 6 ? `${idx + 1}.` : "";
+    const label = b.char ? `${keyHint}${b.char}` : "Clear";
+    const cntHtml = b.char ? `<span id="cnt_${b.char}" class="swatch-cnt">0/9</span>` : "";
+    btn.innerHTML = `<span style="display:inline-flex;align-items:center;gap:4px;"><span class="swatch-dot" style="background:${b.hex};"></span>${label}</span>${cntHtml}`;
+    btn.onclick = () => selectBrush(b.char);
+    pal.appendChild(btn);
+  });
+}
+
+function selectBrush(ch) {
+  activeBrush = ch;
+  document.querySelectorAll(".swatch").forEach((el) => {
+    const match = (ch === null && el.dataset.char === "ERASE") || (el.dataset.char === ch);
+    el.classList.toggle("active", match);
+  });
+}
+
+function paintSticker(face, idx, ch) {
+  // Optimistic instant visual update + sync to backend
+  const el = stickerEls[face] && stickerEls[face][idx];
+  if (el) {
+    el.className = ch ? `stk c-${ch}` : "stk c-unk";
+    el.textContent = ch || "?";
+  }
+  api("set_sticker", { face, index: idx, char: ch }, false);
+}
+
+function renderCubeState(cs) {
+  if (!cs) return;
+  lastCubeState = cs;
+  const orient = document.getElementById("real_orient_line");
+  if (orient) {
+    const lockTxt = cs.real_pose_locked ? "LOCKED" : "est";
+    orient.textContent = `Real (${lockTxt}): Top=${cs.real_top_face} | Front=${cs.real_front_face} | Floor=${cs.real_bottom_face}`;
+  }
+
+  if (cs.version === lastCubeVersion) return;
+  lastCubeVersion = cs.version;
+
+  FACES.forEach((f) => {
+    const arr = (cs.faces && cs.faces[f]) || [];
+    for (let i = 0; i < 9; i++) {
+      const ch = arr[i];
+      const el = stickerEls[f][i];
+      if (!el) continue;
+      if (i === 4) {
+        el.className = `stk stk-center c-${f}`;
+        el.textContent = f;
+      } else if (ch && ch !== "?") {
+        el.className = `stk c-${ch}`;
+        el.textContent = ch;
+      } else {
+        el.className = "stk c-unk";
+        el.textContent = "";
+      }
+    }
+  });
+
+  if (cs.color_counts) {
+    FACES.forEach((f) => {
+      const cntEl = document.getElementById(`cnt_${f}`);
+      if (!cntEl) return;
+      const n = cs.color_counts[f] || 0;
+      cntEl.textContent = `${n}/9`;
+      cntEl.className = "swatch-cnt" + (n === 9 ? " ok" : (n > 9 ? " bad" : ""));
+    });
+  }
+
+  const vp = document.getElementById("cube_valid_pill");
+  if (cs.kociemba_valid) {
+    vp.textContent = cs.kociemba_moves === 0 ? "54/54 SOLVED" : `54/54 OK (${cs.kociemba_moves} moves)`;
+    vp.className = "pill pill-ok";
+  } else {
+    vp.textContent = `${cs.scanned_count}/54` + (cs.kociemba_error ? ` | ${cs.kociemba_error}` : "");
+    vp.className = cs.scanned_count === 54 ? "pill pill-err" : "pill pill-warn";
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+  const idx = parseInt(e.key, 10) - 1;
+  if (idx >= 0 && idx < 6) selectBrush(BRUSHES[idx].char);
+  else if (e.key === "0" || e.key === "Backspace") selectBrush(null);
+});
 
 function buildSliders() {
   const el = document.getElementById("sliders");
@@ -332,10 +684,12 @@ async function api(action, params = {}, silent = false) {
       toast.textContent = (data.ok ? "[OK] " : "[ERR] ") + msg;
       toast.style.color = data.ok ? "#7ee787" : "#ff7b72";
     }
+    if (!silent) refreshStatus();
     return data;
   } catch (e) {
     if (!silent) {
       document.getElementById("toast").textContent = "[ERR] " + e;
+      document.getElementById("toast").style.color = "#ff7b72";
     }
     return {ok: false, error: String(e)};
   }
@@ -365,6 +719,19 @@ async function refreshStatus() {
       pill.className = "pill pill-warn";
     }
 
+    const cp = document.getElementById("conn_pill");
+    cp.textContent = s.connected ? "CONNECTED" : "DISCONNECTED";
+    cp.className = "pill " + (s.connected ? "pill-ok" : "pill-warn");
+
+    const camb = document.getElementById("cam_badge");
+    camb.textContent = s.camera_ready ? `LIVE #${s.frame_id}` : "NO CAMERA";
+    camb.className = "pill " + (s.camera_ready ? "pill-ok" : "pill-warn");
+
+    ["SIM_ONLY", "REAL_TO_SIM", "SIM_TO_REAL"].forEach((m) => {
+      const btn = document.getElementById("mode_" + m);
+      if (btn) btn.classList.toggle("btn-active", s.mode === m);
+    });
+
     document.getElementById("gas_spring_cb").checked = !!s.gas_spring;
     if (!twistInputsInit && s.twist_params) {
       twistInputsInit = true;
@@ -377,8 +744,11 @@ async function refreshStatus() {
     document.getElementById("scan_box").textContent = s.scan_summary;
     document.getElementById("telem_box").textContent = s.telemetry_summary;
 
+    renderCubeState(s.cube_state);
+
     if (s.hand_eye) {
       const h = s.hand_eye;
+      if (h.active) document.getElementById("cal_card").open = true;
       const lines = [
         `Mode: ${h.active ? "ACTIVE (Auto-Capture)" : "Idle"} | Poses: ${h.num_samples}/${h.target_samples} | Spread R/P/Y: [${h.spread_deg.join(", ")}] deg`,
         `Markers: Cube ID${h.cube_marker_id} (${h.cube_visible ? "VISIBLE" : "not seen"}) | Table ID${h.table_marker_id} (${h.table_visible ? "VISIBLE" : "not seen"})`,
@@ -411,6 +781,8 @@ async function refreshStatus() {
   } catch (e) {}
 }
 
+buildCube3D();
+buildPalette();
 buildSliders();
 setInterval(refreshStatus, 250);
 refreshStatus();
@@ -456,7 +828,9 @@ class StandaloneRealSolver:
         self.camera: Any = None
         self.camera_ready: bool = False
         self.pose_estimator: Optional[RubiksCubePoseEstimator] = None
-        self.state_aggregator: Optional[CubeStateAggregator] = None
+        self.state_aggregator: CubeStateAggregator = CubeStateAggregator(
+            None, allow_topological_d_inference=True
+        )
         self._init_camera_and_vision(cam_cfg, wcfg, MockCameraBackend)
 
         # Shared state locks
@@ -464,6 +838,8 @@ class StandaloneRealSolver:
         self._state_lock = threading.Lock()
         self._cam_lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._cube_version: int = 0
+        self._validation_cache: Tuple[int, Dict[str, Any]] = (-1, {})
 
         self.commanded_q: np.ndarray = DEFAULT_HOME_POS.copy()
         self.commanded_qd: np.ndarray = np.zeros(5, dtype=np.float64)
@@ -526,10 +902,7 @@ class StandaloneRealSolver:
                 self.camera,
                 table_z_m=float(wcfg.get("table_surface_z_m", 0.0)),
             )
-            self.state_aggregator = CubeStateAggregator(
-                self.pose_estimator,
-                allow_topological_d_inference=True,
-            )
+            self.state_aggregator.estimator = self.pose_estimator
 
     @staticmethod
     def _solve_kociemba_string(k_str: str) -> Optional[str]:
@@ -556,8 +929,11 @@ class StandaloneRealSolver:
         )
         if est is not None:
             self.last_pose_estimate = est
-            if self.manipulator._scan_mode_active and self.state_aggregator is not None:
-                self.state_aggregator.add_observation(rgb, depth, estimate=est)
+            if self.manipulator._scan_mode_active:
+                with self._state_lock:
+                    res = self.state_aggregator.add_observation(rgb, depth, estimate=est)
+                    if res.get("success"):
+                        self._cube_version += 1
         return est
 
     def _control_worker(self) -> None:
@@ -590,6 +966,12 @@ class StandaloneRealSolver:
                     self.commanded_q = q_cmd.copy()
                     self.commanded_qd = qd_cmd.copy()
                     self.gripper_rad = float(g_cmd)
+
+                    while self.manipulator.completed_moves:
+                        mv_done = self.manipulator.completed_moves.pop(0)
+                        with self._state_lock:
+                            if apply_wca_move_to_aggregator(self.state_aggregator, mv_done):
+                                self._cube_version += 1
 
                     if (
                         self.manipulator.is_paused_for_camera
@@ -633,14 +1015,17 @@ class StandaloneRealSolver:
                 # 3. Auto-launch solve after full scan if user clicked "Scan & Solve (Auto)"
                 if self._auto_solve_after_scan and not self.manipulator.is_busy:
                     self._auto_solve_after_scan = False
-                    if self.state_aggregator is not None and self.state_aggregator.is_complete():
-                        k_str = self.state_aggregator.get_kociemba_string()
-                        if k_str and k_str != SOLVED_KOCIEMBA_STRING:
-                            sol = self._solve_kociemba_string(k_str)
-                            if sol:
-                                self.manipulator.start_autonomous_solve(
-                                    sol, latest_estimate=self.last_pose_estimate, optimize_order=True
-                                )
+                    with self._state_lock:
+                        complete = self.state_aggregator.is_complete()
+                        k_str = self.state_aggregator.get_kociemba_string() if complete else None
+                        if complete:
+                            self._cube_version += 1
+                    if k_str and k_str != SOLVED_KOCIEMBA_STRING:
+                        sol = self._solve_kociemba_string(k_str)
+                        if sol:
+                            self.manipulator.start_autonomous_solve(
+                                sol, latest_estimate=self.last_pose_estimate, optimize_order=True
+                            )
 
             now = time.perf_counter()
             if next_tick < now - 0.05:
@@ -803,27 +1188,100 @@ class StandaloneRealSolver:
                 pass
 
     def _format_scan_summary(self) -> str:
-        if self.state_aggregator is None:
-            return "Camera disabled — vision scanner unavailable."
-        tot = self.state_aggregator.total_scanned_stickers
-        faces = sorted(self.state_aggregator.scanned_faces)
+        with self._state_lock:
+            tot = self.state_aggregator.total_scanned_stickers
+            pct = self.state_aggregator.completion_percentage
         lines = [
-            f"Scanned: {tot}/54 stickers ({self.state_aggregator.completion_percentage:.0f}%) | Faces: {','.join(faces) or 'None'} | Complete: {self.state_aggregator.is_complete()}",
-            f"Manipulator: {self.manipulator.active_action.value} | {self.manipulator.status_text} | Queue: {len(self.manipulator.solve_queue)}",
-            f"Adaptive: {self.manipulator.last_adaptive_event}",
+            f"Cube: {tot}/54 stickers ({pct:.0f}%) | Action: {self.manipulator.active_action.value} ({self.manipulator.status_text})",
+            f"Queue: {len(self.manipulator.solve_queue)} | {self.manipulator.last_adaptive_event}",
         ]
-        net = self.state_aggregator.get_face_grid_dict() if hasattr(self.state_aggregator, "get_face_grid_dict") else None
-        if net:
-            parts = []
-            for f in CANONICAL_FACE_ORDER:
-                grid = net.get(f)
-                if grid is not None:
-                    rows = "|".join("".join(r) for r in grid)
-                    parts.append(f"{f}:[{rows}]")
-            if parts:
-                lines.append("  ".join(parts[:3]))
-                lines.append("  ".join(parts[3:]))
         return "\n".join(lines)
+
+    def _get_cube_state_dict(self) -> Dict[str, Any]:
+        with self._state_lock:
+            ver = self._cube_version
+            faces = {
+                f: [c if c is not None else "?" for c in self.state_aggregator.facelet_chars[f]]
+                for f in CANONICAL_FACE_ORDER
+            }
+            assigned = self.state_aggregator.total_scanned_stickers
+            counts = {c: 0 for c in CANONICAL_FACE_ORDER}
+            for f in CANONICAL_FACE_ORDER:
+                for c in self.state_aggregator.facelet_chars[f]:
+                    if c in counts:
+                        counts[c] += 1
+            k_str = self.state_aggregator.get_kociemba_string()
+
+        if self._validation_cache[0] == ver:
+            val_info = self._validation_cache[1]
+        else:
+            k_valid = False
+            k_moves: Optional[int] = None
+            k_err: Optional[str] = None
+            if assigned < 54 or k_str is None:
+                k_err = f"{54 - assigned} left"
+            elif any(v != 9 for v in counts.values()):
+                k_err = "Need 9 per color"
+            elif k_str == SOLVED_KOCIEMBA_STRING:
+                k_valid = True
+                k_moves = 0
+            else:
+                try:
+                    sol = self._solve_kociemba_string(k_str)
+                    if sol is not None:
+                        k_valid = True
+                        k_moves = len(sol.split())
+                    else:
+                        k_err = "Unsolvable"
+                except Exception:
+                    k_err = "Invalid parity/twist"
+            val_info = {
+                "kociemba_valid": k_valid,
+                "kociemba_moves": k_moves,
+                "kociemba_error": k_err,
+            }
+            self._validation_cache = (ver, val_info)
+
+        # Real cube pose summary & CSS camera-relative view angles
+        R_cube = self.manipulator.tracked_cube_rot
+        p_cube = self.manipulator.tracked_cube_pos
+        T_wc = self.camera.get_extrinsics_cam_to_world() if self.camera is not None else None
+        cam_pos = T_wc[:3, 3] if T_wc is not None else np.array([0.59, -0.21, 0.3255], dtype=np.float64)
+        cam_dir = cam_pos - p_cube
+        cam_norm = float(np.linalg.norm(cam_dir))
+        if cam_norm > 1e-4:
+            cam_dir = cam_dir / cam_norm
+        else:
+            cam_dir = np.array([0.7, -0.7, 0.5], dtype=np.float64)
+            cam_dir /= float(np.linalg.norm(cam_dir))
+
+        cam_horiz = np.array([cam_dir[0], cam_dir[1], 0.0], dtype=np.float64)
+        hn = float(np.linalg.norm(cam_horiz))
+        cam_horiz = cam_horiz / hn if hn > 1e-4 else np.array([1.0, 0.0, 0.0], dtype=np.float64)
+
+        top_f = max(CANONICAL_FACE_ORDER, key=lambda f: float((R_cube @ CANONICAL_NORMALS[f])[2]))
+        bot_f = min(CANONICAL_FACE_ORDER, key=lambda f: float((R_cube @ CANONICAL_NORMALS[f])[2]))
+        front_f = max(CANONICAL_FACE_ORDER, key=lambda f: float(np.dot(R_cube @ CANONICAL_NORMALS[f], cam_horiz)))
+
+        d_cube = R_cube.T @ cam_dir
+        cx, cy, cz = float(d_cube[0]), -float(d_cube[2]), float(d_cube[1])
+        ry_deg = -math.degrees(math.atan2(cx, cz))
+        rx_deg = math.degrees(math.atan2(cy, math.hypot(cx, cz)))
+
+        return {
+            "version": ver,
+            "faces": faces,
+            "scanned_count": assigned,
+            "color_counts": counts,
+            "kociemba_valid": val_info["kociemba_valid"],
+            "kociemba_moves": val_info["kociemba_moves"],
+            "kociemba_error": val_info["kociemba_error"],
+            "real_top_face": top_f,
+            "real_bottom_face": bot_f,
+            "real_front_face": front_f,
+            "real_pose_locked": bool(self.last_pose_estimate is not None and self.last_pose_estimate.confidence >= 0.9),
+            "real_view_rx_ry": [round(rx_deg, 1), round(ry_deg, 1)],
+        }
 
     def get_status_dict(self) -> Dict[str, Any]:
         with self._hw_lock:
@@ -874,6 +1332,7 @@ class StandaloneRealSolver:
             "vision_summary": v_sum,
             "scan_summary": self._format_scan_summary(),
             "telemetry_summary": telem_summary,
+            "cube_state": self._get_cube_state_dict(),
             "hand_eye": self.hand_eye.status_dict(),
             "twist_params": {
                 "layer_grasp_z_mm": round((self.manipulator.z_layer_grasp - self.manipulator.table_z) * 1000.0, 1),
@@ -1320,35 +1779,93 @@ class StandaloneRealSolver:
             return {"ok": True, "message": f"Executing physical move: {mv}"}
 
         if action == "reset_scan":
-            if self.state_aggregator is not None:
+            with self._state_lock:
                 self.state_aggregator.reset()
-            return {"ok": True, "message": "Scan state reset (0/54)"}
+                self._cube_version += 1
+            return {"ok": True, "message": "Cube state cleared (0/54)"}
+
+        if action == "set_cube_preset":
+            preset = str(params.get("preset", "solved")).strip().lower()
+            with self._state_lock:
+                if preset == "solved":
+                    for f in CANONICAL_FACE_ORDER:
+                        self.state_aggregator.facelet_chars[f] = [f for _ in range(9)]
+                        self.state_aggregator.facelet_colors[f] = [CANONICAL_FACE_COLORS[f] for _ in range(9)]
+                        self.state_aggregator.scanned_faces.add(f)
+                    self._cube_version += 1
+                    return {"ok": True, "message": "Cube set to Solved (54/54)"}
+                self.state_aggregator.reset()
+                self._cube_version += 1
+                return {"ok": True, "message": "Cube state cleared (0/54)"}
+
+        if action == "set_sticker":
+            face = str(params.get("face", "")).strip().upper()
+            try:
+                idx = int(params.get("index", -1))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "Invalid sticker index"}
+            ch = params.get("char")
+            ch_norm = str(ch).strip().upper() if ch is not None and str(ch).strip() != "" else None
+            if face not in CANONICAL_FACE_ORDER or not (0 <= idx < 9):
+                return {"ok": False, "error": "Invalid face or sticker index"}
+            if idx == 4:
+                return {"ok": False, "error": "Center stickers are fixed to define face orientation."}
+            if ch_norm is not None and ch_norm not in CANONICAL_FACE_ORDER:
+                return {"ok": False, "error": f"Invalid color char: {ch_norm}"}
+
+            with self._state_lock:
+                # Ensure all 6 invariant centers are populated once user starts manual painting
+                for cf in CANONICAL_FACE_ORDER:
+                    if self.state_aggregator.facelet_chars[cf][4] is None:
+                        self.state_aggregator.facelet_chars[cf][4] = cf
+                        self.state_aggregator.facelet_colors[cf][4] = CANONICAL_FACE_COLORS[cf]
+                self.state_aggregator.facelet_chars[face][idx] = ch_norm
+                self.state_aggregator.facelet_colors[face][idx] = (
+                    CANONICAL_FACE_COLORS[ch_norm] if ch_norm is not None else None
+                )
+                if all(c is not None for c in self.state_aggregator.facelet_chars[face]):
+                    self.state_aggregator.scanned_faces.add(face)
+                else:
+                    self.state_aggregator.scanned_faces.discard(face)
+                self._cube_version += 1
+                tot = self.state_aggregator.total_scanned_stickers
+            return {"ok": True, "message": f"Set {face}[{idx}] = {ch_norm or 'empty'} ({tot}/54)"}
 
         if action == "scan_full_cube":
-            if self.state_aggregator is not None:
+            with self._state_lock:
                 self.state_aggregator.reset()
+                self._cube_version += 1
             with self._hw_lock:
                 self._auto_solve_after_scan = False
                 self.manipulator.start_full_cube_scan(latest_estimate=self.last_pose_estimate)
             return {"ok": True, "message": "Started autonomous 54-sticker 6-face scan"}
 
         if action == "scan_and_solve":
-            if self.state_aggregator is not None:
+            with self._state_lock:
                 self.state_aggregator.reset()
+                self._cube_version += 1
             with self._hw_lock:
                 self._auto_solve_after_scan = True
                 self.manipulator.start_full_cube_scan(latest_estimate=self.last_pose_estimate)
             return {"ok": True, "message": "Started Full Auto Scan & Solve"}
 
         if action == "solve_scanned":
-            if self.state_aggregator is None or not self.state_aggregator.is_complete():
-                return {"ok": False, "error": "Complete a 54/54 cube scan before solving."}
-            k_str = self.state_aggregator.get_kociemba_string()
+            with self._state_lock:
+                tot = self.state_aggregator.total_scanned_stickers
+                counts_ok = self.state_aggregator.validate_color_counts()
+                k_str = self.state_aggregator.get_kociemba_string()
+            if tot < 54 or not k_str:
+                return {"ok": False, "error": f"Assign or scan all 54 stickers before solving ({tot}/54)."}
+            if not counts_ok:
+                return {"ok": False, "error": "Invalid color counts: each of the 6 colors must appear exactly 9 times."}
             if k_str == SOLVED_KOCIEMBA_STRING:
                 return {"ok": True, "message": "Cube is already solved!"}
-            sol = self._solve_kociemba_string(k_str)
+            try:
+                sol = self._solve_kociemba_string(k_str)
+            except Exception as exc:
+                return {"ok": False, "error": f"Invalid cube state (unsolvable): {exc}"}
             if not sol:
-                return {"ok": False, "error": f"Kociemba failed on scanned string: {k_str}"}
+                return {"ok": False, "error": f"Kociemba failed on cube string: {k_str}"}
             with self._hw_lock:
                 self.manipulator.start_autonomous_solve(
                     sol, latest_estimate=self.last_pose_estimate, optimize_order=True

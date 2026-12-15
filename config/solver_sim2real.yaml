@@ -13,7 +13,7 @@ robot:
   base_offset_xyz:
   - 0.0
   - 0.0
-  - -0.20121
+  - -0.20145
   feedback_frequency_hz: 100.0
   command_lifetime_ms: 400
   enable_gas_spring_comp: false
@@ -57,8 +57,8 @@ gripper:
   real_open_effort_nm: 1.0
   real_close_effort_nm: -5.0
   grip_force_n: 40.0
-  real_closed_pos_rad: -0.7925
-  real_open_pos_rad: -0.46
+  real_closed_pos_rad: -0.8222
+  real_open_pos_rad: -0.4897
 workspace:
   table_surface_z_m: 0.0
   nominal_cube_xy_m:
@@ -98,18 +98,18 @@ camera:
   - 0.0
   - 0.0285
   real_extrinsics_T_world_cam:
-  - - -0.0179543
-    - 0.8104106
-    - -0.5855872
-    - 0.6490252
-  - - 0.997585
-    - 0.0538232
-    - 0.0439013
-    - -0.0008375
-  - - 0.0670963
-    - -0.5833848
-    - -0.8094197
-    - 0.3836768
+  - - -0.014519
+    - 0.7999437
+    - -0.5998994
+    - 0.6419952
+  - - 0.9985343
+    - 0.0428839
+    - 0.0330172
+    - 0.0113833
+  - - 0.0521379
+    - -0.5985407
+    - -0.7993939
+    - 0.3781613
   - - 0.0
     - 0.0
     - 0.0

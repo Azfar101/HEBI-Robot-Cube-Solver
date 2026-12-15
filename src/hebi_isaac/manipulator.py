@@ -183,6 +183,7 @@ class RubiksManipulator:
         # High-level task queues (closed-loop multi-step scan & solve)
         self.solve_queue: List[str] = []
         self._active_solve_move: Optional[str] = None
+        self.completed_moves: List[str] = []
         self._pending_realign_face: Optional[str] = None
         self._pending_flip_face: Optional[str] = None
         self._retry_single_action: Optional[ManipulationAction] = None
@@ -241,6 +242,7 @@ class RubiksManipulator:
         self._segments.clear()
         self.solve_queue.clear()
         self._active_solve_move = None
+        self.completed_moves.clear()
         self._pending_realign_face = None
         self._pending_flip_face = None
         self._retry_single_action = None
@@ -1342,6 +1344,8 @@ class RubiksManipulator:
             if seg.resets_grasp_retries:
                 self._grasp_retry_count = 0
                 self._twist_force_boost_n = 0.0
+                if self._active_solve_move is not None:
+                    self.completed_moves.append(self._active_solve_move)
                 self._active_solve_move = None
 
             last_q = q_cmd.copy()
