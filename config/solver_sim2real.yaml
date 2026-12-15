@@ -65,10 +65,10 @@ workspace:
   - 0.38
   - 0.0
   observe_clear_joints_rad:
-  - 0.25
-  - 2.0
-  - 1.6
-  - -0.4
+  - 0.28
+  - 1.64
+  - 1.15
+  - -0.7
   - 0.0
   home_joints_rad:
   - 0.2897

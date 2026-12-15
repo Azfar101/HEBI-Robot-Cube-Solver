@@ -45,7 +45,7 @@ GRIPPER_DRIVER_JOINT = "end_effector_1_input_l_finger"
 
 # Official HEBI A-2085-05G Joint Parameters
 DEFAULT_HOME_POS = np.array([0.0, 1.10, 1.35, 0.0, 0.0], dtype=np.float64)
-OBSERVE_CLEAR_JOINTS = np.array([0.55, 1.45, 1.55, -0.20, 0.0], dtype=np.float64)
+OBSERVE_CLEAR_JOINTS = np.array([0.28, 1.64, 1.15, -0.70, 0.0], dtype=np.float64)
 DEFAULT_IK_SEED = np.array([0.01, 1.00, 1.90, 0.50, 0.0], dtype=np.float64)
 
 EFFORT_LIMITS = np.array([23.0, 44.0, 23.0, 2.5, 2.5], dtype=np.float64)
