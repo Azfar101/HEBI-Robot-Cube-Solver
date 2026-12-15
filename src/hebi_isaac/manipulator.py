@@ -923,62 +923,54 @@ class RubiksManipulator:
 
     def _build_celebration_segments(self, include_entry_clear: bool = False) -> List[ManipSegment]:
         """
-        Cute, expressive, 100% hardware-safe victory celebration performed high in open air
-        well above the solved cube and clear of the camera keep-out zone:
-          1. Proud perk-up facing forward ("Ta-da!")
-          2. Playful sway left + pincer clap & bounce
-          3. Playful sway right + pincer clap & bounce
-          4. Polite little bow + final happy mini-clap
-          5. Smooth return to `Observe Clear` so the solved cube stays framed on camera.
+        Simple, cute, hardware-safe victory celebration:
+          1. Hover high above the solved cube (`Z = +350 mm`) with the gripper facing straight UP (`beta = -180 deg`).
+          2. Open & close the gripper twice ("puk-puk!") while facing up.
+          3. Glide smoothly back to `Observe Clear` so the solved cube stays framed on camera.
         """
         g_open = float(self.grip_open_rad)
-        g_clap = float(min(self.grip_full_rad - 0.03, max(g_open + 0.35, 0.48)))
-        g_mini = float(min(g_clap, max(g_open + 0.30, 0.44)))
+        # 0.44 rad closes ~82% of empty-jaw travel without triggering the -0.03 rad cube-clamp preload
+        g_puk = float(min(0.44, max(g_open + 0.30, self.grip_full_rad - 0.09)))
 
         segs: List[ManipSegment] = []
         if include_entry_clear:
             segs.append(
                 ManipSegment(
                     "Celebrate: Lift Clear",
-                    0.55,
+                    0.50,
                     g_open,
                     target_joints=self.observe_clear_joints.copy(),
                     fast_transit=True,
                 )
             )
 
-        # Expressive Wall-E / Pixar-lamp style keyframes (all ~360-530 mm above table, >210 mm clear of camera)
-        beats = [
-            ("Celebrate: Ta-da!",     0.55, g_open, np.array([ 0.05, 1.80, 1.30,  0.45,  0.00], dtype=np.float64)),
-            ("Celebrate: Clap Left!", 0.42, g_clap, np.array([ 0.30, 1.84, 1.30,  0.55, -0.58], dtype=np.float64)),
-            ("Celebrate: Yay Left!",  0.28, g_open, np.array([ 0.30, 1.88, 1.28,  0.65, -0.42], dtype=np.float64)),
-            ("Celebrate: Clap Right!",0.50, g_clap, np.array([-0.20, 1.84, 1.30,  0.55,  0.58], dtype=np.float64)),
-            ("Celebrate: Yay Right!", 0.28, g_open, np.array([-0.20, 1.88, 1.28,  0.65,  0.42], dtype=np.float64)),
-            ("Celebrate: Bow",        0.46, g_open, np.array([ 0.05, 1.68, 1.32, -0.22,  0.00], dtype=np.float64)),
-            ("Celebrate: Proud!",     0.42, g_mini, np.array([ 0.05, 1.82, 1.28,  0.55,  0.00], dtype=np.float64)),
-            ("Celebrate: Done!",      0.24, g_open, np.array([ 0.05, 1.82, 1.28,  0.55,  0.00], dtype=np.float64)),
-        ]
-        for lbl, dur, grip_t, q_raw in beats:
-            q_safe = self._safe_celebration_pose(q_raw, grip_t)
-            if q_safe is not None:
-                segs.append(
-                    ManipSegment(
-                        label=lbl,
-                        duration_s=dur,
-                        gripper_rad=grip_t,
-                        target_joints=q_safe,
-                        fast_transit=True,
-                    )
-                )
+        cx, cy = float(self.nominal_xy[0]), float(self.nominal_xy[1])
+        p_hover_up = np.array([cx, cy, self.table_z + 0.35], dtype=np.float64)
+        q_face_up_raw = self.kinematics.solve_5dof_pose(
+            target_pos_world=p_hover_up,
+            pitch_beta_deg=-180.0,
+            roll_gamma_deg=0.0,
+            seed_joints=self.observe_clear_joints,
+        )
+        q_face_up = self._safe_celebration_pose(q_face_up_raw, g_open)
+        if q_face_up is None:
+            q_face_up = self.observe_clear_joints.copy()
 
-        segs.append(
-            ManipSegment(
-                label="Celebrate: Observe Solved",
-                duration_s=0.60,
-                gripper_rad=g_open,
-                target_joints=self.observe_clear_joints.copy(),
-                fast_transit=True,
-            )
+        segs.extend(
+            [
+                ManipSegment("Celebrate: Face Up", 0.80, g_open, target_joints=q_face_up.copy(), fast_transit=True),
+                ManipSegment("Celebrate: Puk 1!",  0.22, g_puk,  target_joints=q_face_up.copy(), fast_transit=True),
+                ManipSegment("Celebrate: Open 1",  0.22, g_open, target_joints=q_face_up.copy(), fast_transit=True),
+                ManipSegment("Celebrate: Puk 2!",  0.22, g_puk,  target_joints=q_face_up.copy(), fast_transit=True),
+                ManipSegment("Celebrate: Open 2",  0.26, g_open, target_joints=q_face_up.copy(), fast_transit=True),
+                ManipSegment(
+                    "Celebrate: Observe Solved",
+                    0.75,
+                    g_open,
+                    target_joints=self.observe_clear_joints.copy(),
+                    fast_transit=True,
+                ),
+            ]
         )
         return segs
 
