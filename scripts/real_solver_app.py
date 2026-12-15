@@ -412,6 +412,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <button class="btn" onclick="api('action', {action:'HOVER'})">Hover</button>
           <button class="btn" onclick="api('action', {action:'ALIGN_CUBE'})">Align Cube</button>
           <button class="btn" onclick="api('action', {action:'PICK_AND_PLACE'})">Pick &amp; Place</button>
+          <button class="btn btn-green" onclick="api('action', {action:'CELEBRATE'})">Celebrate</button>
         </div>
         <div class="row">
           <span style="font-size:12px;color:var(--muted);">Gripper:</span>
