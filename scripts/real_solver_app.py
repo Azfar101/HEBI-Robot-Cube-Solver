@@ -1834,6 +1834,7 @@ class StandaloneRealSolver:
                         solve_planner_fn=self._solve_kociemba_string,
                         grasp_check_cb=self.robot.check_cube_grasped,
                         effort_cb=self.robot.get_cached_joint_efforts,
+                        measured_joints=self.measured_q if self.robot.is_connected else None,
                     )
                     self.commanded_q = q_cmd.copy()
                     self.commanded_qd = qd_cmd.copy()

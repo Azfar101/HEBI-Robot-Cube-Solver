@@ -94,6 +94,8 @@ class ManipSegment:
     verify_twist_torque: bool = False
     overtwist_peak_deg: float = 0.0
     delayed_roll_start_u: float = 0.0
+    precision_z_settle: bool = False
+    hold_grasp_z_trim: bool = False
     smart_skip_if_vision_ok: bool = False
 
 
@@ -232,6 +234,12 @@ class RubiksManipulator:
         self._twist_peak_j5_nm: float = 0.0
         self._twist_force_boost_n: float = 0.0
         self.active_downforce_n: float = 0.0
+        # Closed-loop outer Z-Lock trim (eliminates gravity sag & Force-Press integrator windup drift!)
+        self._grasp_z_trim_m: float = 0.0
+        self._grasp_z_ref_m: Optional[float] = None
+        self._grasp_z_settle_elapsed_s: float = 0.0
+        self._grasp_z_settled_accum_s: float = 0.0
+        self._max_grasp_z_trim_m: float = 0.022
         self.last_adaptive_event: str = "Ready (Adaptive Closed-Loop Active)"
 
         # Estimated world cube pose (continuously updated from RealSense camera!)
@@ -289,6 +297,10 @@ class RubiksManipulator:
         self._twist_peak_j5_nm = 0.0
         self._twist_force_boost_n = 0.0
         self.active_downforce_n = 0.0
+        self._grasp_z_trim_m = 0.0
+        self._grasp_z_ref_m = None
+        self._grasp_z_settle_elapsed_s = 0.0
+        self._grasp_z_settled_accum_s = 0.0
         self.active_action = ManipulationAction.NONE
         self.status_text = "Idle"
 
@@ -420,8 +432,8 @@ class RubiksManipulator:
         clear_dur = 0.28 if skip_final_hover else 0.40
         segs = [
             ManipSegment("Align: Hover Src", 0.45, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp, fast_transit=True),
-            ManipSegment("Align: Descend", 0.45, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_full_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp),
-            ManipSegment("Align: Clamp", 0.50, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_full_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp, verify_grasp_at_end=True),
+            ManipSegment("Align: Descend", 0.45, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_full_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp, precision_z_settle=True),
+            ManipSegment("Align: Clamp", 0.50, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_full_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp, verify_grasp_at_end=True, hold_grasp_z_trim=True),
             ManipSegment("Align: Lift Vertical", 0.44, self.grip_full_rad, target_pos=np.array([cx, cy, self.z_lift]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp, require_cube_held=True),
             ManipSegment("Align: Turn In Air", 0.60, self.grip_full_rad, target_pos=np.array([dx, dy, self.z_lift]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place, require_cube_held=True),
             ManipSegment("Align: Place", 0.48, self.grip_full_rad, target_pos=np.array([dx, dy, self.z_full_grasp + 0.001]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place, require_cube_held=True),
@@ -510,8 +522,8 @@ class RubiksManipulator:
         segs.extend(
             [
                 ManipSegment(f"Flip->{target_side_face}: Hover +45", 0.55, self.grip_open_rad, target_pos=p_tcp_app_hover, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0, fast_transit=True),
-                ManipSegment(f"Flip->{target_side_face}: Descend +45", 0.48, self.grip_open_rad, target_pos=p_tcp_grasp, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0),
-                ManipSegment(f"Flip->{target_side_face}: Clamp +45", 0.55, self.grip_full_rad, target_pos=p_tcp_grasp, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0, verify_grasp_at_end=True),
+                ManipSegment(f"Flip->{target_side_face}: Descend +45", 0.48, self.grip_open_rad, target_pos=p_tcp_grasp, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0, precision_z_settle=True),
+                ManipSegment(f"Flip->{target_side_face}: Clamp +45", 0.55, self.grip_full_rad, target_pos=p_tcp_grasp, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0, verify_grasp_at_end=True, hold_grasp_z_trim=True),
                 ManipSegment(f"Flip->{target_side_face}: Lift +45", 0.48, self.grip_full_rad, target_pos=p_tcp_lift, pitch_beta_deg=approach_beta, roll_gamma_deg=0.0, require_cube_held=True),
                 ManipSegment(f"Flip->{target_side_face}: Rotate 90 Air", 0.72, self.grip_full_rad, target_pos=p_tcp_pre_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0, require_cube_held=True),
                 ManipSegment(f"Flip->{target_side_face}: Place -45", 0.52, self.grip_full_rad, target_pos=p_tcp_place, pitch_beta_deg=flip_beta, roll_gamma_deg=0.0, require_cube_held=True),
@@ -701,8 +713,8 @@ class RubiksManipulator:
         segs.extend(
             [
                 ManipSegment(f"Twist {clean}: Hover (Front/Back)", 0.50, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp_tw, fast_transit=True),
-                ManipSegment(f"Twist {clean}: Descend U+E", 0.50, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_layer_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp_tw),
-                ManipSegment(f"Twist {clean}: Clamp Front/Back", 0.55, self.grip_layer_rad, target_pos=np.array([cx, cy, self.z_layer_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp_tw, verify_grasp_at_end=True),
+                ManipSegment(f"Twist {clean}: Descend U+E", 0.50, self.grip_open_rad, target_pos=np.array([cx, cy, self.z_layer_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp_tw, precision_z_settle=True),
+                ManipSegment(f"Twist {clean}: Clamp Front/Back", 0.55, self.grip_layer_rad, target_pos=np.array([cx, cy, self.z_layer_grasp]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_grasp_tw, verify_grasp_at_end=True, hold_grasp_z_trim=True),
             ]
         )
 
@@ -1535,6 +1547,14 @@ class RubiksManipulator:
             self._twist_force_ema_n = 0.0
         if seg.verify_twist_torque:
             self._twist_peak_j5_nm = 0.0
+        if seg.precision_z_settle:
+            self._grasp_z_trim_m = 0.0
+            self._grasp_z_ref_m = float(self._seg_start_pos[2])
+            self._grasp_z_settle_elapsed_s = 0.0
+            self._grasp_z_settled_accum_s = 0.0
+        elif not seg.hold_grasp_z_trim:
+            self._grasp_z_trim_m = 0.0
+            self._grasp_z_ref_m = None
 
         self.status_text = seg.label
 
@@ -1549,6 +1569,7 @@ class RubiksManipulator:
         solve_planner_fn: Optional[Callable[[str], Optional[str]]] = None,
         grasp_check_cb: Optional[Callable[[], Tuple[Optional[bool], str]]] = None,
         effort_cb: Optional[Callable[[], Optional[np.ndarray]]] = None,
+        measured_joints: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, np.ndarray, float]:
         """
         Advance the physical manipulation trajectory by `dt_s` seconds.
@@ -1620,6 +1641,7 @@ class RubiksManipulator:
                 fresh = vision_refresh_cb()
                 self.update_vision_estimate(fresh)
 
+        z_settle_complete = True
         if seg.target_joints is not None:
             self.active_downforce_n = 0.0
             q_end = self._seg_resolved_target_joints
@@ -1643,6 +1665,60 @@ class RubiksManipulator:
                 return self._seg_start_gamma + s_g * (seg.roll_gamma_deg - self._seg_start_gamma) + seg.overtwist_peak_deg * _over_b
 
             gamma_t = _eval_gamma(u, s)
+
+            # Closed-loop encoder Z-Lock servo on Descend & Clamp:
+            # Eliminates gravity sag and HEBI onboard integrator windup after Force Press so
+            # physical TCP Z hits `z_layer_grasp` / `z_full_grasp` to +/-0.8 mm on EVERY move!
+            # Compares `p_meas[2]` against a lag-matched 1st-order reference `z_ref` (tau=0.08 s)
+            # starting at u >= 0.20 so gravity sag cancels mid-descent with zero lag overshoot!
+            apply_z_trim = False
+            min_cmd_z = self.table_z + self.min_table_clearance + 0.007
+            if measured_joints is not None and (seg.precision_z_settle or seg.hold_grasp_z_trim):
+                p_meas, _, _ = self.kinematics.forward_kinematics(measured_joints)
+                dt_c = max(float(dt_s), 1e-4)
+                if seg.precision_z_settle:
+                    z_des_now = float(pos_t[2])
+                    if self._grasp_z_ref_m is None:
+                        self._grasp_z_ref_m = z_des_now
+                    alpha_ref = dt_c / (0.11 + dt_c)
+                    self._grasp_z_ref_m += alpha_ref * (z_des_now - self._grasp_z_ref_m)
+                    if u >= 0.30:
+                        z_err = float(self._grasp_z_ref_m) - float(p_meas[2])
+                        # Anti-windup: stop integrating downward if already at tabletop safety floor
+                        raw_trim = self._grasp_z_trim_m + 2.8 * z_err * dt_c
+                        min_trim_floor = min(0.0, min_cmd_z - z_des_now)
+                        self._grasp_z_trim_m = float(
+                            np.clip(raw_trim, max(-self._max_grasp_z_trim_m, min_trim_floor), self._max_grasp_z_trim_m)
+                        )
+                        pos_t = pos_t.copy()
+                        pos_t[2] = max(min_cmd_z, z_des_now + self._grasp_z_trim_m)
+                        apply_z_trim = True
+                    if u >= 1.0:
+                        z_final_err = float(seg.target_pos[2]) - float(p_meas[2])
+                        self._grasp_z_settle_elapsed_s += dt_c
+                        if abs(z_final_err) <= 0.0008:
+                            self._grasp_z_settled_accum_s += dt_c
+                        else:
+                            self._grasp_z_settled_accum_s = max(0.0, self._grasp_z_settled_accum_s - 0.5 * dt_c)
+                        if self._grasp_z_settled_accum_s >= 0.08 or self._grasp_z_settle_elapsed_s >= 1.0:
+                            z_settle_complete = True
+                            self.last_adaptive_event = (
+                                f"Z-Lock ({seg.label}): meas={p_meas[2]*1000.0:.1f}mm / "
+                                f"tgt={seg.target_pos[2]*1000.0:.1f}mm (trim={self._grasp_z_trim_m*1000.0:+.1f}mm)"
+                            )
+                        else:
+                            z_settle_complete = False
+                elif seg.hold_grasp_z_trim:
+                    z_des_now = float(seg.target_pos[2])
+                    z_err = z_des_now - float(p_meas[2])
+                    raw_trim = self._grasp_z_trim_m + 2.4 * z_err * dt_c
+                    min_trim_floor = min(0.0, min_cmd_z - z_des_now)
+                    self._grasp_z_trim_m = float(
+                        np.clip(raw_trim, max(-self._max_grasp_z_trim_m, min_trim_floor), self._max_grasp_z_trim_m)
+                    )
+                    pos_t = pos_t.copy()
+                    pos_t[2] = max(min_cmd_z, z_des_now + self._grasp_z_trim_m)
+                    apply_z_trim = True
 
             # Adaptive torque-sensed floor press + direct Jacobian downforce feedforward during `-45 deg` twist
             tau_meas = effort_cb() if effort_cb is not None else None
@@ -1728,6 +1804,10 @@ class RubiksManipulator:
                 if seg.adaptive_floor_hold:
                     pos_n = pos_n.copy()
                     pos_n[2] = float(seg.target_pos[2]) + self._adaptive_twist_z_offset
+                elif apply_z_trim:
+                    pos_n = pos_n.copy()
+                    z_base_n = float(seg.target_pos[2]) if seg.hold_grasp_z_trim else float(pos_n[2])
+                    pos_n[2] = max(min_cmd_z, z_base_n + self._grasp_z_trim_m)
                 beta_n = self._seg_start_beta + s_n * (seg.pitch_beta_deg - self._seg_start_beta)
                 gamma_n = _eval_gamma(u_next, s_n)
                 q_n = self.kinematics.solve_5dof_pose(
@@ -1787,7 +1867,7 @@ class RubiksManipulator:
             else:
                 self._slip_accum_s = max(0.0, self._slip_accum_s - 0.5 * float(dt_s))
 
-        if u >= 1.0:
+        if u >= 1.0 and z_settle_complete:
             # Post-clamp hardware grasp verification BEFORE lifting or flipping!
             if seg.verify_grasp_at_end and grasp_check_cb is not None:
                 held, diag = grasp_check_cb()

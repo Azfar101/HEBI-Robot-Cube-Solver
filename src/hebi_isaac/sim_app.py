@@ -830,6 +830,7 @@ class HebiIsaacSimulation:
                 aggregator=self.state_aggregator,
                 vision_refresh_cb=self._vision_refresh_for_manipulator,
                 solve_planner_fn=self._solve_kociemba_string,
+                measured_joints=self.measured_arm_joints,
             )
             self.commanded_arm_joints = q_cmd
             self.commanded_arm_vels = qd_cmd
