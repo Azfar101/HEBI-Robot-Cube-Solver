@@ -98,6 +98,16 @@ class ManipSegment:
     precision_z_settle: bool = False
     hold_grasp_z_trim: bool = False
     smart_skip_if_vision_ok: bool = False
+    # Deferred physical pose commit: applied ONLY when this segment completes cleanly!
+    commit_cube_rot: Optional[np.ndarray] = None
+    commit_cube_pos: Optional[np.ndarray] = None
+    commit_box_yaw_deg: Optional[float] = None
+    # True on `Twist: Fluid Turn`: marks that the bottom layer physically rotated
+    marks_twist_applied: bool = False
+    # Closed-loop recovery / post-solve visual verification flags on camera pauses
+    require_high_conf_vision: bool = False
+    verify_state_after_recovery: bool = False
+    verify_solve_complete_vision: bool = False
 
 
 def _wrap_deg_180(angle_deg: float) -> float:
@@ -206,9 +216,12 @@ class RubiksManipulator:
         # High-level task queues (closed-loop multi-step scan & solve)
         self.solve_queue: List[str] = []
         self._active_solve_move: Optional[str] = None
+        self._active_move_physically_twisted: bool = False
         self.completed_moves: List[str] = []
         self._moves_since_camera_sync: int = 0
         self._periodic_sync_interval: int = 4
+        self._seg_high_conf_est: Optional[CubePoseEstimate] = None
+        self._seg_last_vision_poll_s: float = 0.0
         self._pending_realign_face: Optional[str] = None
         self._pending_flip_face: Optional[str] = None
         self._pending_flip_prealigned: bool = False
@@ -279,8 +292,11 @@ class RubiksManipulator:
         self._segments.clear()
         self.solve_queue.clear()
         self._active_solve_move = None
+        self._active_move_physically_twisted = False
         self.completed_moves.clear()
         self._moves_since_camera_sync = 0
+        self._seg_high_conf_est = None
+        self._seg_last_vision_poll_s = 0.0
         self._pending_realign_face = None
         self._pending_flip_face = None
         self._pending_flip_prealigned = False
@@ -370,6 +386,9 @@ class RubiksManipulator:
         pause_s: float = 0.35,
         label: str = "Observe Clear",
         allow_smart_skip: bool = False,
+        require_high_conf_vision: bool = False,
+        verify_state_after_recovery: bool = False,
+        verify_solve_complete_vision: bool = False,
     ) -> None:
         self._segments.append(
             ManipSegment(
@@ -390,6 +409,9 @@ class RubiksManipulator:
                     target_joints=self.observe_clear_joints.copy(),
                     pause_for_camera=True,
                     trigger_vision_refresh=True,
+                    require_high_conf_vision=bool(require_high_conf_vision),
+                    verify_state_after_recovery=bool(verify_state_after_recovery),
+                    verify_solve_complete_vision=bool(verify_solve_complete_vision),
                 )
             )
 
@@ -444,11 +466,18 @@ class RubiksManipulator:
             ManipSegment("Align: Lift Clear", clear_dur, self.grip_open_rad, target_pos=np.array([dx, dy, z_clear]), pitch_beta_deg=0.0, roll_gamma_deg=gamma_place, fast_transit=True),
         ]
 
-        # Update dead-reckoned pose until next camera refresh
+        # Compute post-placement pose (committed atomically ONLY when `Align: Release` finishes!)
         net_world_yaw = (q1_dst - gamma_place) - (q1_src - gamma_grasp)
-        self.tracked_cube_rot = R.from_euler("z", net_world_yaw, degrees=True).as_matrix() @ self.tracked_cube_rot
-        self.tracked_cube_pos = np.array([dx, dy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
-        self.tracked_box_yaw_deg = _wrap_deg_45(q1_dst - gamma_place)
+        post_rot = R.from_euler("z", net_world_yaw, degrees=True).as_matrix() @ self.tracked_cube_rot
+        post_pos = np.array([dx, dy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
+        post_yaw = _wrap_deg_45(q1_dst - gamma_place)
+        segs[6].commit_cube_rot = post_rot.copy()
+        segs[6].commit_cube_pos = post_pos.copy()
+        segs[6].commit_box_yaw_deg = float(post_yaw)
+        # Advance planning cursor for downstream chained builders (restored after planning completes!)
+        self.tracked_cube_rot = post_rot
+        self.tracked_cube_pos = post_pos
+        self.tracked_box_yaw_deg = post_yaw
         return segs
 
     def _build_flip_side_face_to_floor_segments(
@@ -539,12 +568,23 @@ class RubiksManipulator:
                 ManipSegment(f"Flip->{target_side_face}: Clear", 0.45, self.grip_open_rad, target_pos=np.array([dx, dy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=0.0, fast_transit=True)
             )
 
-        # Update dead-reckoned cube rotation:
+        # Compute post-flip pose (committed atomically ONLY when `Flip: Release -45` finishes!)
         rot_settled, _ = self.kinematics.build_5dof_rotation(q1_flip_rad, flip_beta, 0.0)
         delta_R = rot_settled @ rot_approach.T
-        self.tracked_cube_rot = delta_R @ self.tracked_cube_rot
-        self.tracked_cube_pos = np.array([dx, dy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
-        self.tracked_box_yaw_deg = _wrap_deg_45(math.degrees(q1_flip_rad))
+        post_rot = delta_R @ self.tracked_cube_rot
+        post_pos = np.array([dx, dy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
+        post_yaw = _wrap_deg_45(math.degrees(q1_flip_rad))
+        # Find the `Release -45` segment in `segs` (2nd-to-last if skip_final_clear else 3rd-to-last)
+        for sg in reversed(segs):
+            if "Release -45" in sg.label:
+                sg.commit_cube_rot = post_rot.copy()
+                sg.commit_cube_pos = post_pos.copy()
+                sg.commit_box_yaw_deg = float(post_yaw)
+                break
+        # Advance planning cursor for downstream chained builders (restored after planning completes!)
+        self.tracked_cube_rot = post_rot
+        self.tracked_cube_pos = post_pos
+        self.tracked_box_yaw_deg = post_yaw
         return segs
 
     def _build_realign_face_to_floor_segments(
@@ -759,6 +799,7 @@ class RubiksManipulator:
                     require_cube_held=True,
                     adaptive_floor_hold=True,
                     verify_twist_torque=True,
+                    marks_twist_applied=True,
                     overtwist_peak_deg=over_peak,
                 ),
             ]
@@ -825,13 +866,23 @@ class RubiksManipulator:
                 ManipSegment(f"Twist {clean}: Rewind J6", 0.30, self.grip_open_rad, target_pos=np.array([dx, dy, self.z_hover]), pitch_beta_deg=0.0, roll_gamma_deg=0.0, fast_transit=True)
             )
 
-        # Update dead-reckoned Core rotation & position including post-turn recentering / pre-align yaw
+        # Compute post-turn Core rotation & position (committed atomically ONLY on `Twist: Release`!)
         yaw_after_turn = (q1_dst_deg - gamma_place) - (q1_tw_deg - gamma_end)
-        self.tracked_cube_rot = (
+        post_rot = (
             R.from_euler("z", yaw_after_turn, degrees=True).as_matrix() @ R_after_turn
         )
-        self.tracked_cube_pos = np.array([dx, dy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
-        self.tracked_box_yaw_deg = _wrap_deg_45(q1_dst_deg - gamma_place)
+        post_pos = np.array([dx, dy, self.table_z + self.cube_size * 0.5], dtype=np.float64)
+        post_yaw = _wrap_deg_45(q1_dst_deg - gamma_place)
+        for sg in reversed(segs):
+            if sg.completes_solve_move:
+                sg.commit_cube_rot = post_rot.copy()
+                sg.commit_cube_pos = post_pos.copy()
+                sg.commit_box_yaw_deg = float(post_yaw)
+                break
+        # Advance planning cursor for downstream chained builders (restored after planning completes!)
+        self.tracked_cube_rot = post_rot
+        self.tracked_cube_pos = post_pos
+        self.tracked_box_yaw_deg = post_yaw
         return segs
 
     # ------------------------------------------------------------------
@@ -884,12 +935,16 @@ class RubiksManipulator:
             )
         elif action == ManipulationAction.PICK_AND_PLACE:
             # Displace cleanly by +65 mm along +Y (or -65 mm if already at +Y) to demonstrate >50 mm physical transport
+            snap_r, snap_p, snap_y = self.tracked_cube_rot.copy(), self.tracked_cube_pos.copy(), float(self.tracked_box_yaw_deg)
             offset_y = 0.065 if cy <= 0.02 else -0.065
             dst = np.array([self.nominal_xy[0], offset_y], dtype=np.float64)
             self._segments.extend(self._build_align_and_yaw_segments(np.array([cx, cy]), dst, extra_world_yaw_deg=0.0, skip_final_hover=True))
+            self.tracked_cube_rot, self.tracked_cube_pos, self.tracked_box_yaw_deg = snap_r, snap_p, snap_y
             self._append_observe_clear(pause_s=0.20, label="Park After Pick&Place", allow_smart_skip=True)
         elif action == ManipulationAction.ALIGN_CUBE:
+            snap_r, snap_p, snap_y = self.tracked_cube_rot.copy(), self.tracked_cube_pos.copy(), float(self.tracked_box_yaw_deg)
             self._segments.extend(self._build_align_and_yaw_segments(np.array([cx, cy]), self.nominal_xy, extra_world_yaw_deg=0.0, skip_final_hover=True))
+            self.tracked_cube_rot, self.tracked_cube_pos, self.tracked_box_yaw_deg = snap_r, snap_p, snap_y
             self._append_observe_clear(pause_s=0.25, label="Park After Align", allow_smart_skip=True)
         elif action == ManipulationAction.TWIST_D_TILT45:
             floor_f = self.get_estimated_bottom_face()
@@ -1091,10 +1146,11 @@ class RubiksManipulator:
         self,
         reason: str,
         current_joints: np.ndarray,
+        cube_may_have_tumbled: bool = False,
     ) -> None:
         """
         Closed-loop self-healing recovery when gripper spool feedback shows a missed grasp
-        (empty jaws) or mid-air cube slip/drop.
+        (empty jaws), mid-air cube slip/drop, or free-air twist spin.
         Aborts stale open-loop segments, safely opens & lifts, pulls straight back to Observe Clear
         to re-measure the cube's actual live pose from RealSense, and retries automatically.
         """
@@ -1135,6 +1191,8 @@ class RubiksManipulator:
             self._pending_flip_face = None
             self._retry_single_action = None
             self._active_solve_move = None
+            self._active_move_physically_twisted = False
+            self._celebrate_after_solve = False
             self.solve_queue.clear()
             self._append_observe_clear(pause_s=0.35, label="Stopped (Max Retries)")
             msg = f"ADAPTIVE STOP: {reason} ({self._max_grasp_retries}/{self._max_grasp_retries} retries) — check cube position"
@@ -1143,11 +1201,15 @@ class RubiksManipulator:
             return
 
         # Preserve high-level goal so `_advance_closed_loop_plan` re-plans from fresh camera pose!
+        # CRITICAL: If `Fluid Turn` already physically rotated the bottom layer (and drop happened
+        # later during `Lift & Untilt` / `Set Flat`), do NOT re-queue the move (avoids double-twist!).
         if self._scan_mode_active:
             self._scan_attempts = max(0, self._scan_attempts - 1)
         elif self._active_solve_move is not None:
-            self.solve_queue.insert(0, self._active_solve_move)
+            if not self._active_move_physically_twisted:
+                self.solve_queue.insert(0, self._active_solve_move)
             self._active_solve_move = None
+            self._active_move_physically_twisted = False
         elif self.active_action in (
             ManipulationAction.ALIGN_CUBE,
             ManipulationAction.PICK_AND_PLACE,
@@ -1157,8 +1219,10 @@ class RubiksManipulator:
             self._retry_single_action = self.active_action
 
         self._append_observe_clear(
-            pause_s=0.60,
+            pause_s=0.75 if cube_may_have_tumbled else 0.60,
             label=f"Recover Re-Scan ({self._grasp_retry_count}/{self._max_grasp_retries})",
+            require_high_conf_vision=bool(cube_may_have_tumbled),
+            verify_state_after_recovery=bool(cube_may_have_tumbled),
         )
         msg = f"ADAPTIVE RETRY {self._grasp_retry_count}/{self._max_grasp_retries}: {reason} — re-scanning cube"
         self.last_adaptive_event = msg
@@ -1339,8 +1403,12 @@ class RubiksManipulator:
         for sg in segs[4:]:
             sg.roll_gamma_deg = gamma_place
         net_world_yaw = (q1_nom_deg - gamma_place) - (q1_src_deg - gamma_grasp)
-        self.tracked_cube_rot = R.from_euler("z", net_world_yaw, degrees=True).as_matrix() @ saved_rot
-        self.tracked_box_yaw_deg = _wrap_deg_45(q1_nom_deg - gamma_place)
+        post_rot = R.from_euler("z", net_world_yaw, degrees=True).as_matrix() @ saved_rot
+        post_yaw = _wrap_deg_45(q1_nom_deg - gamma_place)
+        segs[6].commit_cube_rot = post_rot.copy()
+        segs[6].commit_box_yaw_deg = float(post_yaw)
+        self.tracked_cube_rot = post_rot
+        self.tracked_box_yaw_deg = post_yaw
         return segs, lbl
 
     def _advance_closed_loop_plan(
@@ -1349,6 +1417,24 @@ class RubiksManipulator:
         solve_planner_fn: Optional[Callable[[str], Optional[str]]],
     ) -> None:
         """Called automatically whenever the low-level segment queue drains."""
+        # Snapshot physical cube pose before building any chained segments; builders advance
+        # `tracked_*` transiently so chained sub-moves align, then we restore here so `tracked_*`
+        # ONLY mutates atomically at runtime when each `Release` segment actually finishes!
+        snap_rot = self.tracked_cube_rot.copy()
+        snap_pos = self.tracked_cube_pos.copy()
+        snap_yaw = float(self.tracked_box_yaw_deg)
+        try:
+            self._advance_closed_loop_plan_impl(aggregator=aggregator, solve_planner_fn=solve_planner_fn)
+        finally:
+            self.tracked_cube_rot = snap_rot
+            self.tracked_cube_pos = snap_pos
+            self.tracked_box_yaw_deg = snap_yaw
+
+    def _advance_closed_loop_plan_impl(
+        self,
+        aggregator: Optional[CubeStateAggregator],
+        solve_planner_fn: Optional[Callable[[str], Optional[str]]],
+    ) -> None:
         # 0. Adaptive retry of a standalone primitive after fresh camera re-scan
         if self._retry_single_action is not None:
             act = self._retry_single_action
@@ -1505,6 +1591,7 @@ class RubiksManipulator:
         if self.solve_queue:
             next_move = self.solve_queue.pop(0)
             self._active_solve_move = next_move
+            self._active_move_physically_twisted = False
             target_face = next_move[0]
             curr_floor = self.get_estimated_bottom_face()
             following_move = self.solve_queue[0] if self.solve_queue else None
@@ -1537,9 +1624,10 @@ class RubiksManipulator:
             )
             if need_sync:
                 self._append_observe_clear(
-                    pause_s=0.35 if following_move is None else 0.30,
+                    pause_s=0.45 if following_move is None else 0.30,
                     label="Solve Complete Sync" if following_move is None else "Periodic Pose Sync",
                     allow_smart_skip=bool(following_move is not None),
+                    verify_solve_complete_vision=bool(following_move is None and self._celebrate_after_solve),
                 )
             return
 
@@ -1583,6 +1671,8 @@ class RubiksManipulator:
         seg = self._segments[0]
         self._seg_elapsed_s = 0.0
         self._seg_vision_triggered = False
+        self._seg_high_conf_est = None
+        self._seg_last_vision_poll_s = 0.0
         self._seg_start_joints = np.asarray(current_joints[:5], dtype=np.float64).copy()
         p0, b0, g0 = self.kinematics.decompose_5dof_pose(self._seg_start_joints)
         self._seg_start_pos = p0
@@ -1667,8 +1757,10 @@ class RubiksManipulator:
         Returns:
             `(q_cmd_5, qd_cmd_5, gripper_cmd_rad)`
         """
-        if latest_estimate is not None and self.is_paused_for_camera:
+        if latest_estimate is not None and self.is_paused_for_camera and self._seg_elapsed_s >= 0.18:
             self.update_vision_estimate(latest_estimate)
+            if float(latest_estimate.confidence) >= 0.9:
+                self._seg_high_conf_est = latest_estimate
 
         if not self._segments:
             self._advance_closed_loop_plan(aggregator=aggregator, solve_planner_fn=solve_planner_fn)
@@ -1730,6 +1822,27 @@ class RubiksManipulator:
             if vision_refresh_cb is not None:
                 fresh = vision_refresh_cb()
                 self.update_vision_estimate(fresh)
+                if fresh is not None and float(fresh.confidence) >= 0.9:
+                    self._seg_high_conf_est = fresh
+
+        # If recovery requires a confirmed 6-DoF orientation lock (after a mid-air drop/tumble),
+        # poll briefly up to 1.50 s until RealSense locks >= 2 faces (confidence >= 0.9).
+        vision_lock_wait = False
+        if (
+            seg.require_high_conf_vision
+            and vision_refresh_cb is not None
+            and self._seg_high_conf_est is None
+            and u >= 1.0
+            and self._seg_elapsed_s < 1.50
+        ):
+            vision_lock_wait = True
+            if (self._seg_elapsed_s - self._seg_last_vision_poll_s) >= 0.12:
+                self._seg_last_vision_poll_s = self._seg_elapsed_s
+                fresh = vision_refresh_cb()
+                self.update_vision_estimate(fresh)
+                if fresh is not None and float(fresh.confidence) >= 0.9:
+                    self._seg_high_conf_est = fresh
+                    vision_lock_wait = False
 
         z_settle_complete = True
         if seg.target_joints is not None:
@@ -1950,6 +2063,7 @@ class RubiksManipulator:
                     self._trigger_adaptive_grasp_recovery(
                         f"Cube slipped/dropped during '{seg.label}' ({diag})",
                         current_joints=q_cmd,
+                        cube_may_have_tumbled=True,
                     )
                     if self._segments:
                         self._begin_current_segment(q_cmd, self.grip_open_rad)
@@ -1957,7 +2071,7 @@ class RubiksManipulator:
             else:
                 self._slip_accum_s = max(0.0, self._slip_accum_s - 0.5 * float(dt_s))
 
-        if u >= 1.0 and z_settle_complete:
+        if u >= 1.0 and z_settle_complete and not vision_lock_wait:
             # Post-clamp hardware grasp verification BEFORE lifting or flipping!
             if seg.verify_grasp_at_end and grasp_check_cb is not None:
                 held, diag = grasp_check_cb()
@@ -1965,6 +2079,7 @@ class RubiksManipulator:
                     self._trigger_adaptive_grasp_recovery(
                         f"Grasp missed at '{seg.label}' ({diag})",
                         current_joints=q_cmd,
+                        cube_may_have_tumbled=False,
                     )
                     if self._segments:
                         self._begin_current_segment(q_cmd, self.grip_open_rad)
@@ -1978,6 +2093,7 @@ class RubiksManipulator:
                     self._trigger_adaptive_grasp_recovery(
                         f"Free-air spin (J5 peak {self._twist_peak_j5_nm:.2f} Nm) — boosting floor press to {self.twist_target_downforce_n + self._twist_force_boost_n:.1f} N",
                         current_joints=q_cmd,
+                        cube_may_have_tumbled=True,
                     )
                     if self._segments:
                         self._begin_current_segment(q_cmd, self.grip_open_rad)
@@ -1987,13 +2103,79 @@ class RubiksManipulator:
                         f"Verified floor twist (Fz={self._twist_force_ema_n:.1f} N, J5 peak={self._twist_peak_j5_nm:.2f} Nm)"
                     )
 
+            # Closed-loop post-tumble orientation & state verification before resuming a solve!
+            if seg.require_high_conf_vision and vision_refresh_cb is not None and self.solve_queue:
+                if self._seg_high_conf_est is None:
+                    self.solve_queue.clear()
+                    self._active_solve_move = None
+                    self._active_move_physically_twisted = False
+                    self._celebrate_after_solve = False
+                    self._segments.clear()
+                    self._seg_resolved_target_joints = None
+                    self.active_action = ManipulationAction.NONE
+                    msg = "PAUSED: Cube dropped mid-air & camera could not confirm orientation — Re-Scan cube before resuming!"
+                    self.last_adaptive_event = msg
+                    self.status_text = msg
+                    return q_cmd, np.zeros(5, dtype=np.float64), float(grip_cmd)
+
+            if seg.verify_state_after_recovery and aggregator is not None and self._seg_high_conf_est is not None and self.solve_queue:
+                matched, n_bad, n_chk, detail = aggregator.verify_estimate_against_state(
+                    self._seg_high_conf_est, min_view_cos=0.48, require_solved=False
+                )
+                if matched is False:
+                    self.solve_queue.clear()
+                    self._active_solve_move = None
+                    self._active_move_physically_twisted = False
+                    self._celebrate_after_solve = False
+                    self._segments.clear()
+                    self._seg_resolved_target_joints = None
+                    self.active_action = ManipulationAction.NONE
+                    msg = f"STATE DESYNC after recovery ({detail}): Real cube differs from 3D model — please Re-Scan!"
+                    self.last_adaptive_event = msg
+                    self.status_text = msg
+                    return q_cmd, np.zeros(5, dtype=np.float64), float(grip_cmd)
+
+            # Visual reality check right after the final solve move (before declaring solved & celebrating!)
+            if seg.verify_solve_complete_vision and aggregator is not None and self._seg_high_conf_est is not None:
+                matched, n_bad, n_chk, detail = aggregator.verify_estimate_against_state(
+                    self._seg_high_conf_est, min_view_cos=0.48, require_solved=True
+                )
+                if matched is False:
+                    self._celebrate_after_solve = False
+                    self._active_solve_move = None
+                    self._active_move_physically_twisted = False
+                    self._segments.clear()
+                    self._seg_resolved_target_joints = None
+                    self.active_action = ManipulationAction.NONE
+                    msg = f"SOLVE MISMATCH ({detail}): Real cube is NOT solved — please Re-Scan & Solve!"
+                    self.last_adaptive_event = msg
+                    self.status_text = msg
+                    return q_cmd, np.zeros(5, dtype=np.float64), float(grip_cmd)
+                elif matched is True:
+                    self.last_adaptive_event = f"Solve Verified on Camera ({detail})!"
+
+            # Atomic physical pose commit (ONLY now that the segment genuinely succeeded!)
+            if seg.commit_cube_rot is not None:
+                self.tracked_cube_rot = seg.commit_cube_rot.copy()
+            if seg.commit_cube_pos is not None:
+                self.tracked_cube_pos = seg.commit_cube_pos.copy()
+            if seg.commit_box_yaw_deg is not None:
+                self.tracked_box_yaw_deg = float(seg.commit_box_yaw_deg)
+
+            if seg.marks_twist_applied and self._active_solve_move is not None and not self._active_move_physically_twisted:
+                self._active_move_physically_twisted = True
+                self.completed_moves.append(self._active_solve_move)
+                self._moves_since_camera_sync += 1
+
             if seg.resets_grasp_retries:
                 self._grasp_retry_count = 0
                 self._twist_force_boost_n = 0.0
             if seg.completes_solve_move and self._active_solve_move is not None:
-                self.completed_moves.append(self._active_solve_move)
+                if not self._active_move_physically_twisted:
+                    self.completed_moves.append(self._active_solve_move)
+                    self._moves_since_camera_sync += 1
                 self._active_solve_move = None
-                self._moves_since_camera_sync += 1
+                self._active_move_physically_twisted = False
 
             last_q = q_cmd.copy()
             last_g = float(seg.gripper_rad)

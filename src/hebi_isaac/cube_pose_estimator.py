@@ -2146,3 +2146,81 @@ class CubeStateAggregator:
                 grid_row.append(c if c is not None else "Unknown")
             grid.append(grid_row)
         return grid
+
+    def verify_estimate_against_state(
+        self,
+        estimate: Optional[CubePoseEstimate],
+        min_view_cos: float = 0.48,
+        require_solved: bool = False,
+    ) -> Tuple[Optional[bool], int, int, str]:
+        """
+        Compare live camera sticker observations from `estimate` against the represented
+        3D cube state (or canonical solved colors when `require_solved=True`).
+
+        Returns `(matched_or_None, num_mismatches, num_checked, detail)`.
+        Returns `None` when color calibration is incomplete, pose confidence < 0.9, or
+        fewer than 6 non-occluded non-center stickers are cleanly visible.
+        """
+        cal = self.estimator.color_calibration if self.estimator is not None else None
+        if cal is None or not cal.is_complete():
+            return None, 0, 0, "uncalibrated"
+        if estimate is None or estimate.confidence < 0.9 or not estimate.visible_faces:
+            return None, 0, 0, "low_conf_pose"
+
+        cube_sz = self.estimator.cube_size_m if self.estimator is not None else CUBE_SIZE_M
+        stk_sp = self.estimator.sticker_spacing_m if self.estimator is not None else STICKER_SPACING_M
+
+        checked = 0
+        mismatches = 0
+        bad_faces: List[str] = []
+
+        for fname, vface in estimate.visible_faces.items():
+            if fname not in CANONICAL_FACE_ORDER or vface.viewing_cos < min_view_cos:
+                continue
+            if not vface.stickers:
+                continue
+
+            face_bad = 0
+            for idx in range(9):
+                if idx == 4:
+                    continue  # center sticker is invariant
+                expected_color = (
+                    CANONICAL_FACE_COLORS[fname]
+                    if require_solved
+                    else self.facelet_colors[fname][idx]
+                )
+                if not expected_color or expected_color == "Unknown":
+                    continue
+
+                coord = FACE_GRIDS[fname][idx]
+                p_local = get_canonical_sticker_local_pos(
+                    fname, *coord, cube_size_m=cube_sz, sticker_spacing_m=stk_sp
+                )
+                p_exp_w = estimate.position + (estimate.rot_mat @ p_local)
+
+                # Match exact 3D sticker observation (invariant to face u/v grid ordering)
+                best_stk = None
+                best_d = 0.006
+                for stk in vface.stickers:
+                    d = float(np.linalg.norm(stk.point_world - p_exp_w))
+                    if d < best_d:
+                        best_d = d
+                        best_stk = stk
+                if best_stk is None or best_stk.occluded or best_stk.color_name in ("", "Unknown"):
+                    continue
+
+                checked += 1
+                if best_stk.color_name != expected_color:
+                    mismatches += 1
+                    face_bad += 1
+
+            if face_bad > 0:
+                bad_faces.append(f"{fname}:{face_bad}")
+
+        if checked < 6:
+            return None, mismatches, checked, f"too_few_stickers({checked})"
+
+        max_allowed = 1 if require_solved else 2
+        matched = mismatches <= max_allowed
+        detail = f"{checked - mismatches}/{checked} match" + (f" [diff: {','.join(bad_faces)}]" if bad_faces else "")
+        return matched, mismatches, checked, detail

@@ -1764,7 +1764,7 @@ class StandaloneRealSolver:
 
     def _vision_refresh_for_manipulator(self) -> Optional[CubePoseEstimate]:
         """Non-blocking pose lookup for the 100 Hz control loop (uses fresh `_vision_worker` estimate)."""
-        if self.last_pose_estimate is not None and (time.perf_counter() - self._last_pose_wall_t) < 0.45:
+        if self.last_pose_estimate is not None and (time.perf_counter() - self._last_pose_wall_t) < 0.12:
             return self.last_pose_estimate
         if self.pose_estimator is None or self.camera is None:
             return self.last_pose_estimate
